@@ -114,6 +114,13 @@ type Listener = (state: EngineState) => void;
 /** Step size for music fades, driven by a timer rather than AudioParam automation. */
 const FADE_STEP_MS = 25;
 
+/**
+ * Amplitude of the keep-alive noise (see startKeepAlive): -80 dB, far below
+ * anything audible yet loud enough to survive a lossy Bluetooth codec, which
+ * would round anything near the 16-bit floor back down to silence.
+ */
+const KEEP_ALIVE_LEVEL = 0.0001;
+
 /** Bus every one-shot slot routes through, so they share one fader. */
 export const ONESHOT_GROUP_ID = "oneshots";
 
@@ -270,6 +277,7 @@ export class AudioEngine {
       this.masterGain = this.audioContext.createGain();
       this.masterGain.gain.value = this.masterVolume;
       this.masterGain.connect(this.audioContext.destination);
+      this.startKeepAlive(this.audioContext);
       if (elementVolumeIsFixed()) {
         // Web Audio on iOS falls silent with the ringer switch, which a media
         // element never did — and with music routed through the graph, music
@@ -326,12 +334,37 @@ export class AudioEngine {
   }
 
   /**
-   * A routed element plays into the graph, so the graph has to be running —
-   * and iOS only lets it start from a user gesture, which is where every play
-   * comes from.
+   * Brings the graph up on every play, routed element or not. A routed element
+   * plays into the graph, so it has to be running; any other still needs the
+   * keep-alive it carries (see startKeepAlive). Browsers only let the graph
+   * start from a user gesture, which is where every play comes from.
    */
-  private wakeGraphFor(levelGain: GainNode | null): void {
-    if (levelGain) this.ensureContext();
+  private wakeGraph(): void {
+    this.ensureContext();
+  }
+
+  /**
+   * Holds the audio output open for as long as this engine lives. Left alone,
+   * the browser closes it shortly after the last element pauses; over
+   * Bluetooth that also lets the link and the speaker go idle, so the next
+   * track waited a second or more for them to wake and lost its opening.
+   *
+   * Faint noise rather than silence, because some speakers power their amp
+   * down on digital zero even with the link still up. Straight to the
+   * destination, not through master, so master at 0 can't switch it off.
+   */
+  private startKeepAlive(ctx: AudioContext): void {
+    const buffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+    const samples = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; i++) {
+      samples[i] = (Math.random() * 2 - 1) * KEEP_ALIVE_LEVEL;
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    source.connect(ctx.destination);
+    // Runs until close() in dispose() takes the context down with it.
+    source.start();
   }
 
   private getTrack(id: string): Track {
@@ -707,8 +740,8 @@ export class AudioEngine {
       // One instance, so a press restarts the sound instead of layering another
       // copy over it — the only thing a streamed pad can offer, and what a
       // minutes-long ambience wants regardless.
-      const { element, levelGain } = slot.playback;
-      this.wakeGraphFor(levelGain);
+      const { element } = slot.playback;
+      this.wakeGraph();
       element.loop = slot.loop;
       element.currentTime = 0;
       void element.play().catch(() => this.notify());
@@ -810,7 +843,7 @@ export class AudioEngine {
    * own promise mark that moment; whichever lands first wins.
    */
   private startElement(track: Track, onStarted?: () => void): void {
-    this.wakeGraphFor(track.levelGain);
+    this.wakeGraph();
     if (!onStarted) {
       void track.element.play().catch(() => this.notify());
       return;
