@@ -285,9 +285,99 @@ function releaseElement(element: HTMLAudioElement): void {
 }
 
 /**
- * Framework-agnostic Web Audio playback engine. Owns the AudioContext, one
- * GainNode per track for independent volume control plus a master GainNode
- * all tracks route through, and playback state. UI/React state is derived
+ * Starts the graph again whenever something knocks it out. A notification,
+ * Siri, a call or a Bluetooth speaker dropping its link puts the context in
+ * "interrupted" or "suspended" on iOS, where all the music runs through it —
+ * and nothing resumed it until the next track was started, so a track
+ * already playing stayed silent until the page was reloaded.
+ *
+ * Tried as soon as the state changes, which is enough once an interruption
+ * has ended; iOS can refuse a resume without a gesture, so the next tap
+ * anywhere, and coming back to the tab, try again.
+ */
+function reviveAfterInterruptions(ctx: AudioContext): void {
+  const revive = () => {
+    const state: string = ctx.state;
+    if (state !== "suspended" && state !== "interrupted") return;
+    ctx.resume().then(
+      () => debugLog(`ctx resumed → ${ctx.state}`),
+      () => debugLog(`ctx resume refused in ${ctx.state}`),
+    );
+  };
+  ctx.addEventListener("statechange", revive);
+  document.addEventListener(
+    "visibilitychange",
+    () => {
+      if (document.visibilityState === "visible") revive();
+    },
+  );
+  document.addEventListener("pointerdown", revive, { capture: true });
+  document.addEventListener("keydown", revive, { capture: true });
+}
+
+/**
+ * Holds the audio output open for as long as the page is open. Left alone,
+ * the browser closes it shortly after the last element pauses; over
+ * Bluetooth that also lets the link and the speaker go idle, so the next
+ * track waited a second or more for them to wake and lost its opening.
+ *
+ * Faint noise rather than silence, because some speakers power their amp
+ * down on digital zero even with the link still up. Straight to the
+ * destination, not through master, so master at 0 can't switch it off.
+ */
+function startKeepAlive(ctx: AudioContext): void {
+  const buffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+  const samples = buffer.getChannelData(0);
+  for (let i = 0; i < samples.length; i++) {
+    samples[i] = (Math.random() * 2 - 1) * KEEP_ALIVE_LEVEL;
+  }
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.loop = true;
+  source.connect(ctx.destination);
+  // Runs for good: the context it plays in is never closed (see sharedContext).
+  source.start();
+}
+
+let shared: AudioContext | null = null;
+
+/**
+ * The one AudioContext every engine plays through. Each scene visit gets an
+ * engine of its own, and each used to make its own context, but on iOS over
+ * Bluetooth creating or closing a context while music plays cuts it out for
+ * about two seconds, like an element pausing (see AudioEngine.halt) — so the
+ * last scene's music dropped out the moment the next scene loaded its tracks.
+ * Made once, on first need, and never closed.
+ */
+function sharedContext(): AudioContext {
+  if (!shared) {
+    shared = new AudioContext();
+    startKeepAlive(shared);
+    reviveAfterInterruptions(shared);
+    watchContext(shared);
+    if (elementVolumeIsFixed()) {
+      // Web Audio on iOS falls silent with the ringer switch, which a media
+      // element never did — and with music routed through the graph, music
+      // would now go with it. "playback" is what a media player asks for.
+      const session = (navigator as Navigator & { audioSession?: { type: string } })
+        .audioSession;
+      if (session) session.type = "playback";
+    }
+  }
+  // iOS adds "interrupted" (a call, another app taking the audio) to the
+  // suspended state; either way only a resume brings it back.
+  const state: string = shared.state;
+  if (state === "suspended" || state === "interrupted") {
+    void shared.resume();
+  }
+  return shared;
+}
+
+/**
+ * Framework-agnostic Web Audio playback engine. Plays through the shared
+ * AudioContext (see sharedContext), with a master GainNode of its own that
+ * all tracks route through, one GainNode per track for independent volume
+ * control, and playback state. UI/React state is derived
  * via subscribe() — this class holds no React state.
  *
  * Designed for a scene's music slots: multiple tracks can play concurrently,
@@ -313,8 +403,6 @@ export class AudioEngine {
   private listeners = new Set<Listener>();
   /** Set while disposeWithFade's ramp is running; see subscribe(). */
   private pendingDisposeTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Takes down the listeners reviveAfterInterruptions puts on the document. */
-  private reviveListeners: AbortController | null = null;
   /** Set while dispose() is held off because music in another engine still plays. */
   private retiring = false;
 
@@ -322,31 +410,19 @@ export class AudioEngine {
     engines.add(this);
   }
 
+  /**
+   * The shared context (see sharedContext), with this engine's master bus
+   * hung off it the first time it is asked for.
+   */
   private ensureContext(): AudioContext {
+    const ctx = sharedContext();
     if (!this.audioContext) {
-      this.audioContext = new AudioContext();
-      this.masterGain = this.audioContext.createGain();
+      this.audioContext = ctx;
+      this.masterGain = ctx.createGain();
       this.masterGain.gain.value = this.masterVolume;
-      this.masterGain.connect(this.audioContext.destination);
-      this.startKeepAlive(this.audioContext);
-      this.reviveAfterInterruptions(this.audioContext);
-      watchContext(this.audioContext);
-      if (elementVolumeIsFixed()) {
-        // Web Audio on iOS falls silent with the ringer switch, which a media
-        // element never did — and with music routed through the graph, music
-        // would now go with it. "playback" is what a media player asks for.
-        const session = (navigator as Navigator & { audioSession?: { type: string } })
-          .audioSession;
-        if (session) session.type = "playback";
-      }
+      this.masterGain.connect(ctx.destination);
     }
-    // iOS adds "interrupted" (a call, another app taking the audio) to the
-    // suspended state; either way only a resume brings it back.
-    const state: string = this.audioContext.state;
-    if (state === "suspended" || state === "interrupted") {
-      void this.audioContext.resume();
-    }
-    return this.audioContext;
+    return ctx;
   }
 
   /**
@@ -394,66 +470,6 @@ export class AudioEngine {
    */
   private wakeGraph(): void {
     this.ensureContext();
-  }
-
-  /**
-   * Starts the graph again whenever something knocks it out. A notification,
-   * Siri, a call or a Bluetooth speaker dropping its link puts the context in
-   * "interrupted" or "suspended" on iOS, where all the music runs through it —
-   * and nothing resumed it until the next track was started, so a track
-   * already playing stayed silent until the page was reloaded.
-   *
-   * Tried as soon as the state changes, which is enough once an interruption
-   * has ended; iOS can refuse a resume without a gesture, so the next tap
-   * anywhere, and coming back to the tab, try again.
-   */
-  private reviveAfterInterruptions(ctx: AudioContext): void {
-    this.reviveListeners?.abort();
-    const controller = new AbortController();
-    this.reviveListeners = controller;
-    const { signal } = controller;
-    const revive = () => {
-      const state: string = ctx.state;
-      if (state !== "suspended" && state !== "interrupted") return;
-      ctx.resume().then(
-        () => debugLog(`ctx resumed → ${ctx.state}`),
-        () => debugLog(`ctx resume refused in ${ctx.state}`),
-      );
-    };
-    ctx.addEventListener("statechange", revive, { signal });
-    document.addEventListener(
-      "visibilitychange",
-      () => {
-        if (document.visibilityState === "visible") revive();
-      },
-      { signal },
-    );
-    document.addEventListener("pointerdown", revive, { capture: true, signal });
-    document.addEventListener("keydown", revive, { capture: true, signal });
-  }
-
-  /**
-   * Holds the audio output open for as long as this engine lives. Left alone,
-   * the browser closes it shortly after the last element pauses; over
-   * Bluetooth that also lets the link and the speaker go idle, so the next
-   * track waited a second or more for them to wake and lost its opening.
-   *
-   * Faint noise rather than silence, because some speakers power their amp
-   * down on digital zero even with the link still up. Straight to the
-   * destination, not through master, so master at 0 can't switch it off.
-   */
-  private startKeepAlive(ctx: AudioContext): void {
-    const buffer = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
-    const samples = buffer.getChannelData(0);
-    for (let i = 0; i < samples.length; i++) {
-      samples[i] = (Math.random() * 2 - 1) * KEEP_ALIVE_LEVEL;
-    }
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    source.loop = true;
-    source.connect(ctx.destination);
-    // Runs until close() in dispose() takes the context down with it.
-    source.start();
   }
 
   private getTrack(id: string): Track {
@@ -1490,9 +1506,8 @@ export class AudioEngine {
     for (const group of this.groups.values()) group.gainNode?.disconnect();
     this.groups.clear();
     this.listeners.clear();
-    this.reviveListeners?.abort();
-    this.reviveListeners = null;
-    void this.audioContext?.close();
+    // The context is shared and outlives this engine; only its own bus goes.
+    this.masterGain?.disconnect();
     this.audioContext = null;
     this.masterGain = null;
   }
