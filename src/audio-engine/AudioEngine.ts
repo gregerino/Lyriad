@@ -157,6 +157,13 @@ const STALL_RECOVER_MS = 8000;
 /** Recoveries in a row before a track is left stopped. */
 const MAX_RECOVERIES = 3;
 
+/**
+ * Every engine not yet torn down. One is made per scene visit, and music left
+ * playing from one scene runs on under the next, so whether pausing an element
+ * would cut something out is a question about all of them — see halt().
+ */
+const engines = new Set<AudioEngine>();
+
 /** Bus every one-shot slot routes through, so they share one fader. */
 export const ONESHOT_GROUP_ID = "oneshots";
 
@@ -308,6 +315,12 @@ export class AudioEngine {
   private pendingDisposeTimer: ReturnType<typeof setTimeout> | null = null;
   /** Takes down the listeners reviveAfterInterruptions puts on the document. */
   private reviveListeners: AbortController | null = null;
+  /** Set while dispose() is held off because music in another engine still plays. */
+  private retiring = false;
+
+  constructor() {
+    engines.add(this);
+  }
 
   private ensureContext(): AudioContext {
     if (!this.audioContext) {
@@ -1133,9 +1146,9 @@ export class AudioEngine {
       track.parkedAt = position;
       return;
     }
-    const anotherRunning = [...this.tracks.values()].some(
-      (other) => other !== track && this.isRunning(other),
-    );
+    // Any engine counts: music left playing from the last scene runs in an
+    // engine of its own, and it cuts out just the same.
+    const anotherRunning = [...engines].some((engine) => engine.hasRunningTrack(track));
     debugLog(
       `halt ${track.name} rewind=${rewind} gain=${track.levelGain !== null} other=${anotherRunning} paused=${track.element.paused}`,
     );
@@ -1151,11 +1164,35 @@ export class AudioEngine {
     this.releaseParkedIfAlone();
   }
 
-  /** Really pauses every parked track once no track is left running to cut out. */
+  /** True while any track of this engine other than `except` is running. */
+  private hasRunningTrack(except?: Track): boolean {
+    for (const track of this.tracks.values()) {
+      if (track !== except && this.isRunning(track)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Once no track in any engine is left running to cut out, really pauses
+   * every parked track and finishes tearing down every engine that retired
+   * (see dispose) — in every engine, not just this one.
+   */
   private releaseParkedIfAlone(): void {
-    const tracks = [...this.tracks.values()];
-    if (tracks.some((track) => this.isRunning(track))) return;
-    for (const track of tracks) {
+    const all = [...engines];
+    if (all.some((engine) => engine.hasRunningTrack())) return;
+    for (const engine of all) {
+      if (engine.retiring) {
+        engine.retiring = false;
+        debugLog("retired engine torn down");
+        engine.dispose();
+      } else {
+        engine.releaseParked();
+      }
+    }
+  }
+
+  private releaseParked(): void {
+    for (const track of this.tracks.values()) {
       if (track.parkedAt === null) continue;
       const position = track.parkedAt;
       debugLog(`release parked ${track.name}`);
@@ -1428,11 +1465,26 @@ export class AudioEngine {
     }, durationMs);
   }
 
+  /**
+   * Tears the engine down — unless music in another engine is playing and this
+   * one still has elements running. Pausing those, and closing this engine's
+   * context, would cut the other music out on iOS over Bluetooth (see halt()):
+   * the dropout when a new scene's music started and the last scene's faded
+   * away under it. So the engine retires instead, every track parked at
+   * silence, and is torn down for real once nothing anywhere is left running
+   * (see releaseParkedIfAlone).
+   */
   dispose(): void {
     if (this.pendingDisposeTimer !== null) {
       clearTimeout(this.pendingDisposeTimer);
       this.pendingDisposeTimer = null;
     }
+    if (!this.retiring && this.shouldRetire()) {
+      this.retire();
+      return;
+    }
+    this.retiring = false;
+    engines.delete(this);
     for (const id of [...this.tracks.keys()]) this.removeTrack(id);
     for (const id of [...this.oneShots.keys()]) this.removeOneShotSlot(id);
     for (const group of this.groups.values()) group.gainNode?.disconnect();
@@ -1443,5 +1495,27 @@ export class AudioEngine {
     void this.audioContext?.close();
     this.audioContext = null;
     this.masterGain = null;
+  }
+
+  private shouldRetire(): boolean {
+    const elementsRunning = [...this.tracks.values()].some(
+      (track) => track.levelGain !== null && !track.element.paused,
+    );
+    if (!elementsRunning) return false;
+    return [...engines].some((engine) => engine !== this && engine.hasRunningTrack());
+  }
+
+  private retire(): void {
+    debugLog("engine retiring under other music");
+    this.retiring = true;
+    // Nothing is listening any more; the scene that owned this engine is gone.
+    this.listeners.clear();
+    for (const track of this.tracks.values()) {
+      this.clearFade(track);
+      if (track.parkedAt === null && !track.element.paused) {
+        track.parkedAt = track.element.currentTime;
+        this.applyTrackVolume(track);
+      }
+    }
   }
 }
