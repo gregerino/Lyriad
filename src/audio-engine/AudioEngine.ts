@@ -72,6 +72,12 @@ type Track = {
   sourceKey: string | null;
   /** Carries the track's level where the element's own volume can't — see elementVolumeIsFixed. */
   levelGain: GainNode | null;
+  /**
+   * Set while the track is paused or stopped as far as anyone can tell, yet
+   * its element is still running at silence — the position it was halted at.
+   * See halt() for why.
+   */
+  parkedAt: number | null;
 };
 
 /**
@@ -408,6 +414,7 @@ export class AudioEngine {
 
   private trackLevel(track: Track): number {
     const groupVolume = this.groups.get(track.groupId)?.volume ?? 1;
+    if (track.parkedAt !== null) return 0;
     return track.muted ? 0 : track.volume * track.fadeGain * groupVolume * this.masterVolume;
   }
 
@@ -455,7 +462,7 @@ export class AudioEngine {
         name: track.name,
         // The UI treats 0 as "not known yet".
         duration: mediaDuration(track.element) || 0,
-        isPlaying: !track.element.paused && !track.element.ended,
+        isPlaying: this.isRunning(track) && !track.element.ended,
         loop: track.element.loop,
         volume: track.volume,
         muted: track.muted,
@@ -546,8 +553,13 @@ export class AudioEngine {
         // so reload it instead — that starts from 0 without seeking at all.
         if (element.seekable.length === 0) element.load();
         else element.currentTime = 0;
-        this.startElement(current);
+        // A parked track keeps running silently; starting it properly would
+        // unpark it and bring it back in.
+        if (current.parkedAt !== null) void element.play().catch(() => this.notify());
+        else this.startElement(current);
       }
+      // A track that ran out may have been the last one anyone could hear.
+      if (current?.element === element) this.releaseParkedIfAlone();
       this.notify();
     });
 
@@ -575,6 +587,7 @@ export class AudioEngine {
       objectUrl,
       sourceKey,
       levelGain: null,
+      parkedAt: null,
     };
     track.levelGain = this.routeElement(element, this.trackLevel(track));
     this.applyTrackVolume(track);
@@ -844,6 +857,13 @@ export class AudioEngine {
    */
   private startElement(track: Track, onStarted?: () => void): void {
     this.wakeGraph();
+    if (track.parkedAt !== null) {
+      // Already running, so play() below resolves at once and the track is
+      // audible as soon as its level comes back.
+      track.element.currentTime = track.parkedAt;
+      track.parkedAt = null;
+      this.applyTrackVolume(track);
+    }
     if (!onStarted) {
       void track.element.play().catch(() => this.notify());
       return;
@@ -924,9 +944,57 @@ export class AudioEngine {
     this.notify();
   }
 
+  /** Playing as far as anyone can hear — a parked track's element runs, but it doesn't count. */
+  private isRunning(track: Track): boolean {
+    return track.parkedAt === null && !track.element.paused;
+  }
+
+  /**
+   * Pauses a track, or stops it with `rewind`. On iOS over Bluetooth, an
+   * element pausing while another plays cut everything out for about two
+   * seconds — WebKit reconfigures the audio session whenever the set of
+   * playing media changes, and a Bluetooth route takes that long to come back.
+   * So where the element's level is a real GainNode, and so can be true
+   * silence, a track halted under another one is parked instead: it keeps
+   * running at zero, and is only really paused once nothing else is audible
+   * (see releaseParkedIfAlone), when a dropout has nothing left to cut.
+   */
+  private halt(track: Track, rewind: boolean): void {
+    const position = rewind ? 0 : track.element.currentTime;
+    if (track.parkedAt !== null) {
+      track.parkedAt = position;
+      return;
+    }
+    const anotherRunning = [...this.tracks.values()].some(
+      (other) => other !== track && this.isRunning(other),
+    );
+    if (track.levelGain && anotherRunning && !track.element.paused) {
+      track.parkedAt = position;
+      this.applyTrackVolume(track);
+      return;
+    }
+    track.element.pause();
+    if (rewind) track.element.currentTime = 0;
+    this.releaseParkedIfAlone();
+  }
+
+  /** Really pauses every parked track once no track is left running to cut out. */
+  private releaseParkedIfAlone(): void {
+    const tracks = [...this.tracks.values()];
+    if (tracks.some((track) => this.isRunning(track))) return;
+    for (const track of tracks) {
+      if (track.parkedAt === null) continue;
+      const position = track.parkedAt;
+      track.parkedAt = null;
+      track.element.pause();
+      track.element.currentTime = position;
+      this.applyTrackVolume(track);
+    }
+  }
+
   play(id: string): void {
     const track = this.getTrack(id);
-    if (!track.element.paused) return;
+    if (this.isRunning(track)) return;
     this.clearFade(track);
     // An instant start always begins at full level, undoing any fade left behind.
     track.fadeGain = 1;
@@ -938,18 +1006,17 @@ export class AudioEngine {
   pause(id: string): void {
     const track = this.getTrack(id);
     this.clearFade(track);
-    if (track.element.paused) return;
-    track.element.pause();
+    if (!this.isRunning(track)) return;
+    this.halt(track, false);
     this.notify();
   }
 
   stop(id: string): void {
     const track = this.getTrack(id);
     this.clearFade(track);
+    this.halt(track, true);
     track.fadeGain = 1;
     this.applyTrackVolume(track);
-    track.element.pause();
-    track.element.currentTime = 0;
     this.notify();
   }
 
@@ -961,7 +1028,7 @@ export class AudioEngine {
   getPosition(id: string): number {
     const track = this.tracks.get(id);
     if (!track) return 0;
-    return track.element.currentTime;
+    return track.parkedAt ?? track.element.currentTime;
   }
 
   /** Jumps to `positionSeconds`; gain, fades, mute and loop are unaffected. */
@@ -981,7 +1048,9 @@ export class AudioEngine {
       position = 0;
     }
 
-    track.element.currentTime = position;
+    // A parked track's element runs on; where it is matters only once it's back.
+    if (track.parkedAt !== null) track.parkedAt = position;
+    else track.element.currentTime = position;
     this.notify();
   }
 
@@ -1002,7 +1071,7 @@ export class AudioEngine {
     this.clearFade(track);
     track.volume = target;
 
-    if (track.element.paused) {
+    if (!this.isRunning(track)) {
       track.fadeGain = 0;
       this.applyTrackVolume(track);
       // Held at silence until playback really begins. Ramping from here instead
@@ -1028,7 +1097,7 @@ export class AudioEngine {
     options: { curve?: FadeCurve; then?: "stop" | "pause" | "none" } = {},
   ): void {
     const track = this.getTrack(id);
-    if (track.element.paused) return;
+    if (!this.isRunning(track)) return;
     const curve = options.curve ?? "linear";
     const settle = options.then ?? "stop";
 
@@ -1125,7 +1194,7 @@ export class AudioEngine {
   /** True while any music track is audible or about to be. */
   isAnyTrackPlaying(): boolean {
     for (const track of this.tracks.values()) {
-      if (!track.element.paused) return true;
+      if (this.isRunning(track)) return true;
     }
     return false;
   }
@@ -1146,6 +1215,7 @@ export class AudioEngine {
     track.levelGain?.disconnect();
     if (track.objectUrl) URL.revokeObjectURL(track.objectUrl);
     this.tracks.delete(id);
+    this.releaseParkedIfAlone();
     this.notify();
   }
 
@@ -1161,7 +1231,7 @@ export class AudioEngine {
    * held by this engine alone, so they stay alive until the ramp lands.
    */
   disposeWithFade(durationMs: number): void {
-    const playing = [...this.tracks.values()].filter((track) => !track.element.paused);
+    const playing = [...this.tracks.values()].filter((track) => this.isRunning(track));
     if (playing.length === 0 || durationMs <= 0) {
       this.dispose();
       return;
