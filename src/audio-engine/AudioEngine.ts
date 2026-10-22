@@ -1,3 +1,5 @@
+import { debugLog, tapLevel, watchContext, watchElement } from "./audioDebug";
+
 export type FadeCurve = "linear" | "exponential";
 
 export type TrackState = {
@@ -284,6 +286,7 @@ export class AudioEngine {
       this.masterGain.gain.value = this.masterVolume;
       this.masterGain.connect(this.audioContext.destination);
       this.startKeepAlive(this.audioContext);
+      watchContext(this.audioContext);
       if (elementVolumeIsFixed()) {
         // Web Audio on iOS falls silent with the ringer switch, which a media
         // element never did — and with music routed through the graph, music
@@ -590,6 +593,8 @@ export class AudioEngine {
       parkedAt: null,
     };
     track.levelGain = this.routeElement(element, this.trackLevel(track));
+    watchElement(id, element);
+    if (track.levelGain && this.audioContext) tapLevel(id, this.audioContext, track.levelGain);
     this.applyTrackVolume(track);
     this.tracks.set(id, track);
     this.notify();
@@ -860,6 +865,7 @@ export class AudioEngine {
     if (track.parkedAt !== null) {
       // Already running, so play() below resolves at once and the track is
       // audible as soon as its level comes back.
+      debugLog(`unpark ${track.name}`);
       track.element.currentTime = track.parkedAt;
       track.parkedAt = null;
       this.applyTrackVolume(track);
@@ -968,7 +974,11 @@ export class AudioEngine {
     const anotherRunning = [...this.tracks.values()].some(
       (other) => other !== track && this.isRunning(other),
     );
+    debugLog(
+      `halt ${track.name} rewind=${rewind} gain=${track.levelGain !== null} other=${anotherRunning} paused=${track.element.paused}`,
+    );
     if (track.levelGain && anotherRunning && !track.element.paused) {
+      debugLog(`park ${track.name}`);
       track.parkedAt = position;
       this.applyTrackVolume(track);
       return;
@@ -985,6 +995,7 @@ export class AudioEngine {
     for (const track of tracks) {
       if (track.parkedAt === null) continue;
       const position = track.parkedAt;
+      debugLog(`release parked ${track.name}`);
       track.parkedAt = null;
       track.element.pause();
       track.element.currentTime = position;
