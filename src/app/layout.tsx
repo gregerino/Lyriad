@@ -3,6 +3,7 @@ import { Cinzel, Geist_Mono, Inter } from "next/font/google";
 import { AppHeader } from "@/components/nav/AppHeader";
 import { LingeringMusicBar } from "@/components/nav/LingeringMusicBar";
 import { PageTransition } from "@/components/nav/PageTransition";
+import { KeepAwake } from "@/lib/useKeepAwake";
 import "./globals.css";
 
 const inter = Inter({
@@ -37,6 +38,7 @@ export default function RootLayout({
       className={`${inter.variable} ${cinzel.variable} ${geistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col bg-background text-foreground">
+        <KeepAwake />
         <AppHeader />
         <LingeringMusicBar />
         <PageTransition>{children}</PageTransition>
