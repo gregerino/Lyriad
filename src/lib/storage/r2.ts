@@ -5,9 +5,9 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { PLAYBACK_URL_TTL_SECONDS } from "@/lib/audio/limits";
 
 const UPLOAD_URL_TTL_SECONDS = 5 * 60;
-const DOWNLOAD_URL_TTL_SECONDS = 60 * 60;
 
 let client: S3Client | null = null;
 
@@ -57,7 +57,7 @@ export async function createUploadUrl(
 
 export async function createDownloadUrl(key: string): Promise<string> {
   const command = new GetObjectCommand({ Bucket: getBucketName(), Key: key });
-  return getSignedUrl(getClient(), command, { expiresIn: DOWNLOAD_URL_TTL_SECONDS });
+  return getSignedUrl(getClient(), command, { expiresIn: PLAYBACK_URL_TTL_SECONDS });
 }
 
 export async function deleteObject(key: string): Promise<void> {

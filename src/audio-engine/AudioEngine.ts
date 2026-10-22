@@ -80,6 +80,24 @@ type Track = {
    * See halt() for why.
    */
   parkedAt: number | null;
+  /**
+   * Where a fresh URL for this track's file comes from, and how often to ask —
+   * null for a local File, whose object URL never runs out. See renewSource.
+   */
+  renewUrl: RenewUrl | null;
+  renewTimer: ReturnType<typeof setInterval> | null;
+  /** A renewed URL waiting for the element to be really paused before it goes in. */
+  pendingUrl: string | null;
+  /** Arms when playback waits for data; fires recover() if it never arrives. */
+  stallTimer: ReturnType<typeof setTimeout> | null;
+  /** Recoveries since the track last played, so a file that is truly gone isn't retried forever. */
+  recoveries: number;
+};
+
+/** A signed URL runs out; this is how a track gets a new one. */
+export type RenewUrl = {
+  resolve: () => Promise<string>;
+  everyMs: number;
 };
 
 /**
@@ -128,6 +146,16 @@ const FADE_STEP_MS = 25;
  * would round anything near the 16-bit floor back down to silence.
  */
 const KEEP_ALIVE_LEVEL = 0.0001;
+
+/**
+ * How long playback may sit waiting for data before the stream is taken to
+ * have given out. A slow connection buffers for a second or two; a URL that
+ * has run out never delivers at all.
+ */
+const STALL_RECOVER_MS = 8000;
+
+/** Recoveries in a row before a track is left stopped. */
+const MAX_RECOVERIES = 3;
 
 /** Bus every one-shot slot routes through, so they share one fader. */
 export const ONESHOT_GROUP_ID = "oneshots";
@@ -278,6 +306,8 @@ export class AudioEngine {
   private listeners = new Set<Listener>();
   /** Set while disposeWithFade's ramp is running; see subscribe(). */
   private pendingDisposeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Takes down the listeners reviveAfterInterruptions puts on the document. */
+  private reviveListeners: AbortController | null = null;
 
   private ensureContext(): AudioContext {
     if (!this.audioContext) {
@@ -286,6 +316,7 @@ export class AudioEngine {
       this.masterGain.gain.value = this.masterVolume;
       this.masterGain.connect(this.audioContext.destination);
       this.startKeepAlive(this.audioContext);
+      this.reviveAfterInterruptions(this.audioContext);
       watchContext(this.audioContext);
       if (elementVolumeIsFixed()) {
         // Web Audio on iOS falls silent with the ringer switch, which a media
@@ -350,6 +381,42 @@ export class AudioEngine {
    */
   private wakeGraph(): void {
     this.ensureContext();
+  }
+
+  /**
+   * Starts the graph again whenever something knocks it out. A notification,
+   * Siri, a call or a Bluetooth speaker dropping its link puts the context in
+   * "interrupted" or "suspended" on iOS, where all the music runs through it —
+   * and nothing resumed it until the next track was started, so a track
+   * already playing stayed silent until the page was reloaded.
+   *
+   * Tried as soon as the state changes, which is enough once an interruption
+   * has ended; iOS can refuse a resume without a gesture, so the next tap
+   * anywhere, and coming back to the tab, try again.
+   */
+  private reviveAfterInterruptions(ctx: AudioContext): void {
+    this.reviveListeners?.abort();
+    const controller = new AbortController();
+    this.reviveListeners = controller;
+    const { signal } = controller;
+    const revive = () => {
+      const state: string = ctx.state;
+      if (state !== "suspended" && state !== "interrupted") return;
+      ctx.resume().then(
+        () => debugLog(`ctx resumed → ${ctx.state}`),
+        () => debugLog(`ctx resume refused in ${ctx.state}`),
+      );
+    };
+    ctx.addEventListener("statechange", revive, { signal });
+    document.addEventListener(
+      "visibilitychange",
+      () => {
+        if (document.visibilityState === "visible") revive();
+      },
+      { signal },
+    );
+    document.addEventListener("pointerdown", revive, { capture: true, signal });
+    document.addEventListener("keydown", revive, { capture: true, signal });
   }
 
   /**
@@ -518,11 +585,18 @@ export class AudioEngine {
       loop?: boolean;
       objectUrl?: string | null;
       sourceKey?: string | null;
+      renewUrl?: RenewUrl | null;
     } = {},
   ): Promise<void> {
     // Music repeats unless told otherwise: a track that falls silent mid-session
     // is the surprise, not one that keeps going.
-    const { volume: initialVolume = 1, loop = true, objectUrl = null, sourceKey = null } = options;
+    const {
+      volume: initialVolume = 1,
+      loop = true,
+      objectUrl = null,
+      sourceKey = null,
+      renewUrl = null,
+    } = options;
     const element = new Audio();
     // Only an element that will enter the Web Audio graph needs CORS (see
     // routeElement); plain <audio> playback needs none, so nothing else asks.
@@ -573,6 +647,35 @@ export class AudioEngine {
       if (this.tracks.get(id)?.element === element) this.notify();
     });
 
+    // Past this point a failure is the stream giving out under a loaded track —
+    // most often its signed URL running out mid-session. Left alone the track
+    // just stops, and play does nothing until the page is reloaded.
+    element.addEventListener("error", () => {
+      const current = this.tracks.get(id);
+      if (current?.element === element) void this.recover(id, current);
+    });
+    element.addEventListener("waiting", () => {
+      const current = this.tracks.get(id);
+      if (current?.element !== element || current.stallTimer !== null) return;
+      current.stallTimer = setTimeout(() => {
+        current.stallTimer = null;
+        if (!element.paused && element.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
+          void this.recover(id, current);
+        }
+      }, STALL_RECOVER_MS);
+    });
+    for (const type of ["playing", "pause"] as const) {
+      element.addEventListener(type, () => {
+        const current = this.tracks.get(id);
+        if (current?.element !== element) return;
+        if (current.stallTimer !== null) {
+          clearTimeout(current.stallTimer);
+          current.stallTimer = null;
+        }
+        if (type === "playing") current.recoveries = 0;
+      });
+    }
+
     // Checked right before committing (not before the await above) so that if two
     // loads for the same slot overlap — e.g. a retry click racing the initial load —
     // whichever resolves last still tears down whatever the other one left behind,
@@ -591,13 +694,72 @@ export class AudioEngine {
       sourceKey,
       levelGain: null,
       parkedAt: null,
+      renewUrl,
+      renewTimer: null,
+      pendingUrl: null,
+      stallTimer: null,
+      recoveries: 0,
     };
     track.levelGain = this.routeElement(element, this.trackLevel(track));
     watchElement(id, element);
     if (track.levelGain && this.audioContext) tapLevel(id, this.audioContext, track.levelGain);
     this.applyTrackVolume(track);
+    if (renewUrl) {
+      track.renewTimer = setInterval(() => void this.renewSource(id, track), renewUrl.everyMs);
+    }
     this.tracks.set(id, track);
     this.notify();
+  }
+
+  /**
+   * Fetches a fresh URL ahead of the old one running out. A paused track takes
+   * it at once, which nobody hears. A running one keeps streaming on the old
+   * URL until it is really paused: changing an element's source pauses it, and
+   * on iOS over Bluetooth that cuts every other track out too (see halt()).
+   */
+  private async renewSource(id: string, track: Track): Promise<void> {
+    if (!track.renewUrl) return;
+    const url = await track.renewUrl.resolve().catch(() => null);
+    if (!url || this.tracks.get(id) !== track) return;
+    debugLog(`renew ${track.name} paused=${track.element.paused}`);
+    if (track.element.paused) this.swapSource(track, url);
+    else track.pendingUrl = url;
+  }
+
+  /** Swaps in a renewed URL now that the element is paused, if one is waiting. */
+  private takePendingUrl(track: Track): void {
+    if (track.pendingUrl && track.element.paused) this.swapSource(track, track.pendingUrl);
+  }
+
+  /**
+   * Brings a track back after its stream gave out: a fresh URL, the same
+   * position, and playing again if it was. Gives up after a few tries in a
+   * row, for a file that has really gone.
+   */
+  private async recover(id: string, track: Track): Promise<void> {
+    if (!track.renewUrl || track.recoveries >= MAX_RECOVERIES) return;
+    track.recoveries++;
+    debugLog(`recover ${track.name} try=${track.recoveries}`);
+    const url =
+      track.pendingUrl ?? (await track.renewUrl.resolve().catch(() => null));
+    if (!url || this.tracks.get(id) !== track) return;
+    this.swapSource(track, url);
+  }
+
+  /** Points the element at `url` and picks up where it was — same position, playing if it was. */
+  private swapSource(track: Track, url: string): void {
+    const element = track.element;
+    // A parked track keeps its position in parkedAt; its element's own is moot.
+    const position = element.currentTime;
+    const resume = !element.paused;
+    track.pendingUrl = null;
+    const onLoaded = () => {
+      element.removeEventListener("loadedmetadata", onLoaded);
+      element.currentTime = position;
+      if (resume) void element.play().catch(() => this.notify());
+    };
+    element.addEventListener("loadedmetadata", onLoaded);
+    element.src = url;
   }
 
   /**
@@ -985,6 +1147,7 @@ export class AudioEngine {
     }
     track.element.pause();
     if (rewind) track.element.currentTime = 0;
+    this.takePendingUrl(track);
     this.releaseParkedIfAlone();
   }
 
@@ -1000,6 +1163,7 @@ export class AudioEngine {
       track.element.pause();
       track.element.currentTime = position;
       this.applyTrackVolume(track);
+      this.takePendingUrl(track);
     }
   }
 
@@ -1222,6 +1386,8 @@ export class AudioEngine {
     const track = this.tracks.get(id);
     if (!track) return;
     this.clearFade(track);
+    if (track.renewTimer !== null) clearInterval(track.renewTimer);
+    if (track.stallTimer !== null) clearTimeout(track.stallTimer);
     releaseElement(track.element);
     track.levelGain?.disconnect();
     if (track.objectUrl) URL.revokeObjectURL(track.objectUrl);
@@ -1272,6 +1438,8 @@ export class AudioEngine {
     for (const group of this.groups.values()) group.gainNode?.disconnect();
     this.groups.clear();
     this.listeners.clear();
+    this.reviveListeners?.abort();
+    this.reviveListeners = null;
     void this.audioContext?.close();
     this.audioContext = null;
     this.masterGain = null;

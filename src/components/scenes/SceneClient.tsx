@@ -3,7 +3,12 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fadeOutLingeringScene, ONESHOT_GROUP_ID, useAudioEngine } from "@/audio-engine";
+import {
+  fadeOutLingeringScene,
+  ONESHOT_GROUP_ID,
+  type RenewUrl,
+  useAudioEngine,
+} from "@/audio-engine";
 import { AudioUploader } from "@/components/audio/AudioUploader";
 import { AudioDebugPanel } from "@/components/scenes/AudioDebugPanel";
 import { MixerMenu } from "@/components/scenes/MixerMenu";
@@ -27,6 +32,7 @@ import {
   UploadIcon,
 } from "@/components/ui/icons";
 import { writeActiveCampaignId } from "@/lib/activeCampaign";
+import { PLAYBACK_URL_TTL_SECONDS } from "@/lib/audio/limits";
 import { FADE_SETTING_KEY } from "@/lib/fadeSetting";
 import { LAST_SCENE_COOKIE } from "@/lib/lastScene";
 import { useStoredSetting } from "@/lib/useStoredSetting";
@@ -70,6 +76,28 @@ const ACTIVE_SET_KEY = (sceneId: string) => `lyriad:oneshot-set:${sceneId}`;
  * set is showing anyway.
  */
 const ACTIVE_GROUP_KEY = "lyriad:oneshot-group";
+
+/**
+ * How often a music track asks for a fresh playback URL. Well inside the URL's
+ * life: the one a track starts on was signed whenever the library was fetched,
+ * which can be most of an hour before the slot was loaded.
+ */
+const PLAYBACK_URL_RENEW_MS = (PLAYBACK_URL_TTL_SECONDS * 1000) / 4;
+
+/** Where a music track gets a new URL from once the one it was given runs out. */
+function playbackUrlRenewal(audioFileId: string): RenewUrl {
+  return {
+    resolve: async () => {
+      const res = await fetch(`/api/audio-files/${audioFileId}/playback-url`, {
+        cache: "no-store",
+      });
+      if (!res.ok) throw new Error(`Kunde inte förnya ljudlänken (${res.status})`);
+      const { playbackUrl } = (await res.json()) as { playbackUrl: string };
+      return playbackUrl;
+    },
+    everyMs: PLAYBACK_URL_RENEW_MS,
+  };
+}
 
 /** How far down the page the mixer has to go before the compact transport takes over. */
 const APP_HEADER_HEIGHT_PX = 56;
@@ -349,7 +377,7 @@ export function SceneClient({ sceneId }: SceneClientProps) {
         file.filename,
         file.playbackUrl,
         musicGroupId(slotIndex),
-        { volume, loop, sourceKey: audioFileId }
+        { volume, loop, sourceKey: audioFileId, renewUrl: playbackUrlRenewal(audioFileId) }
       );
       setMusicLoadState((prev) => ({ ...prev, [slotIndex]: { status: "loaded" } }));
     } catch {

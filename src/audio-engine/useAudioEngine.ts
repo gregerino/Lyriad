@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AudioEngine, type EngineState, type FadeCurve } from "./AudioEngine";
+import { AudioEngine, type EngineState, type FadeCurve, type RenewUrl } from "./AudioEngine";
 import { handOffScene, peekLingeringEngine, reclaimScene } from "./sceneHandoff";
 
 const EMPTY_STATE: EngineState = { tracks: {}, oneShots: {}, masterVolume: 1, groups: {} };
@@ -68,7 +68,7 @@ export function useAudioEngine(sceneId: string, sceneName: string | undefined) {
       name: string,
       url: string,
       groupId: string,
-      options: { volume?: number; loop?: boolean; sourceKey?: string } = {},
+      options: { volume?: number; loop?: boolean; sourceKey?: string; renewUrl?: RenewUrl } = {},
     ) => {
       await engine.loadTrack(id, name, url, groupId, options);
     },

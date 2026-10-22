@@ -3,6 +3,13 @@ import type { AudioCategory } from "@/types/domain";
 
 export const MAX_AUDIO_UPLOAD_BYTES = 200 * 1024 * 1024;
 
+/**
+ * How long a signed playback URL stays valid. Music streams, fetching as it
+ * goes, so a URL that runs out mid-session stops the track; the desk renews
+ * its URLs well inside this.
+ */
+export const PLAYBACK_URL_TTL_SECONDS = 60 * 60;
+
 export const AUDIO_CATEGORIES = ["music", "oneshot"] as const;
 
 export const AUDIO_CATEGORY_LABELS: Record<AudioCategory, string> = {
