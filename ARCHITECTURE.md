@@ -186,7 +186,7 @@ filöverföringen — bara metadata gör det. Flöde:
    (`PUT`), utan att gå via Next.js-servern.
 3. Klienten anropar `POST /api/audio-files` med filnamn, storlek, R2-nyckel
    och ev. kategori/taggar — servern skriver raden i `audio_files`.
-4. Uppspelning sker via en presignerad `GET`-URL (kort livstid, hämtas vid
+4. Uppspelning sker via en presignerad `GET`-URL (12 timmars livstid, hämtas vid
    behov) eller — enklare för ett personligt verktyg — en R2-bucket med
    publik läsåtkomst bakom en svårgissad nyckel, om presignering visar sig
    krångla med Web Audio-cachning.

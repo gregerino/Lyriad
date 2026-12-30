@@ -80,7 +80,7 @@ const ACTIVE_GROUP_KEY = "lyriad:oneshot-group";
 /**
  * How often a music track asks for a fresh playback URL. Well inside the URL's
  * life: the one a track starts on was signed whenever the library was fetched,
- * which can be most of an hour before the slot was loaded.
+ * which can be hours before the slot was loaded.
  */
 const PLAYBACK_URL_RENEW_MS = (PLAYBACK_URL_TTL_SECONDS * 1000) / 4;
 

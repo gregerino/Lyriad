@@ -88,6 +88,8 @@ type Track = {
   renewTimer: ReturnType<typeof setInterval> | null;
   /** A renewed URL waiting for the element to be really paused before it goes in. */
   pendingUrl: string | null;
+  /** When the element was given the URL it is playing from; see refreshIfStale. */
+  urlSetAt: number;
   /** Arms when playback waits for data; fires recover() if it never arrives. */
   stallTimer: ReturnType<typeof setTimeout> | null;
   /** Recoveries since the track last played, so a file that is truly gone isn't retried forever. */
@@ -664,6 +666,10 @@ export class AudioEngine {
         if (current.parkedAt !== null) void element.play().catch(() => this.notify());
         else this.startElement(current);
       }
+      // Running out pauses the element without going through halt(), so a
+      // renewed URL has to be picked up here as well. Left waiting, the next
+      // play would start on the old one, and go on doing so until a reload.
+      if (current?.element === element && !element.loop) this.takePendingUrl(current);
       // A track that ran out may have been the last one anyone could hear.
       if (current?.element === element) this.releaseParkedIfAlone();
       this.notify();
@@ -726,6 +732,7 @@ export class AudioEngine {
       renewUrl,
       renewTimer: null,
       pendingUrl: null,
+      urlSetAt: Date.now(),
       stallTimer: null,
       recoveries: 0,
     };
@@ -761,6 +768,26 @@ export class AudioEngine {
   }
 
   /**
+   * Replaces a URL that has missed its renewals as the track starts. Timers
+   * stand still while an iPad sleeps, so a track can be started on a URL that
+   * ran out long ago — and Safari on iOS then neither fires "error" nor
+   * "waiting", it retries the dead URL forever, silent at 0:00, which leaves
+   * recover() nothing to react to.
+   */
+  private async refreshIfStale(track: Track): Promise<void> {
+    const { renewUrl } = track;
+    if (!renewUrl || Date.now() - track.urlSetAt < renewUrl.everyMs * 2) return;
+    const staleSince = track.urlSetAt;
+    // Not pendingUrl: that one slept through its renewals just the same.
+    const url = await renewUrl.resolve().catch(() => null);
+    // Gone, or already given a newer URL, while this one was being fetched.
+    const current = [...this.tracks.values()].includes(track);
+    if (!url || !current || track.urlSetAt !== staleSince) return;
+    debugLog(`refresh stale ${track.name}`);
+    this.swapSource(track, url);
+  }
+
+  /**
    * Brings a track back after its stream gave out: a fresh URL, the same
    * position, and playing again if it was. Gives up after a few tries in a
    * row, for a file that has really gone.
@@ -779,9 +806,13 @@ export class AudioEngine {
   private swapSource(track: Track, url: string): void {
     const element = track.element;
     // A parked track keeps its position in parkedAt; its element's own is moot.
-    const position = element.currentTime;
+    // One that has run out starts over: play() only rewinds an element that
+    // says it has ended, and put back at its old end on a new source it no
+    // longer does — it plays the last few milliseconds and stops again.
+    const position = track.parkedAt ?? (element.ended ? 0 : element.currentTime);
     const resume = !element.paused;
     track.pendingUrl = null;
+    track.urlSetAt = Date.now();
     const onLoaded = () => {
       element.removeEventListener("loadedmetadata", onLoaded);
       element.currentTime = position;
@@ -1063,6 +1094,7 @@ export class AudioEngine {
     }
     if (!onStarted) {
       void track.element.play().catch(() => this.notify());
+      void this.refreshIfStale(track);
       return;
     }
 
@@ -1093,6 +1125,7 @@ export class AudioEngine {
       this.applyTrackVolume(track);
       this.notify();
     });
+    void this.refreshIfStale(track);
   }
 
   /**

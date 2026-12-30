@@ -5,10 +5,12 @@ export const MAX_AUDIO_UPLOAD_BYTES = 200 * 1024 * 1024;
 
 /**
  * How long a signed playback URL stays valid. Music streams, fetching as it
- * goes, so a URL that runs out mid-session stops the track; the desk renews
- * its URLs well inside this.
+ * goes, so a URL that runs out under a playing track cuts it off, and on iOS
+ * leaves it silent for good. A running track can't be given a new one without
+ * a gap in the sound, and a looping one may never pause — so this has to
+ * outlast a whole session, not just a track. R2 allows up to seven days.
  */
-export const PLAYBACK_URL_TTL_SECONDS = 60 * 60;
+export const PLAYBACK_URL_TTL_SECONDS = 12 * 60 * 60;
 
 export const AUDIO_CATEGORIES = ["music", "oneshot"] as const;
 
