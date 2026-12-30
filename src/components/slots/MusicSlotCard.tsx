@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type PointerEvent } from "react";
 import { AudioUploader } from "@/components/audio/AudioUploader";
 import { Popover } from "@/components/ui/Popover";
 import { RenameMenuItem } from "@/components/ui/RenameMenuItem";
@@ -8,6 +8,7 @@ import { Slider } from "@/components/ui/Slider";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { VolumeSlider } from "@/components/ui/VolumeSlider";
 import {
+  GripIcon,
   KebabIcon,
   LoopIcon,
   PauseIcon,
@@ -58,6 +59,18 @@ type MusicSlotCardProps = {
   onLoopChange: (loop: boolean) => void;
   onMuteChange: (muted: boolean) => void;
   onRename: (name: string | null) => void;
+  /** Whether the track can be moved right now — not while its audio is on its way in. */
+  movable: boolean;
+  onDragStart: (event: PointerEvent<HTMLElement>) => void;
+  /** The handle's keyboard version: arrow keys, as steps across the two columns. */
+  onNudge: (columns: number, rows: number) => void;
+};
+
+const NUDGE_KEYS: Record<string, [columns: number, rows: number]> = {
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
 };
 
 const MENU_ITEM_CLASS =
@@ -85,6 +98,9 @@ export function MusicSlotCard({
   onLoopChange,
   onMuteChange,
   onRename,
+  movable,
+  onDragStart,
+  onNudge,
 }: MusicSlotCardProps) {
   const ready = Boolean(slot.audioFileId) && loadState.status === "loaded" && Boolean(track);
   // What the card reads when the slot carries no custom name of its own. The
@@ -113,7 +129,9 @@ export function MusicSlotCard({
     if (!isPlaying) return;
     const timer = setInterval(sync, POSITION_POLL_MS);
     return () => clearInterval(timer);
-  }, [trackId, isPlaying, duration, getPosition]);
+    // The file is in here for a move: the card stays put while another track
+    // lands in it, and a paused one has a position of its own to show.
+  }, [trackId, slot.audioFileId, isPlaying, duration, getPosition]);
 
   function commitSeek(positionSeconds: number) {
     onSeek(positionSeconds);
@@ -206,6 +224,26 @@ export function MusicSlotCard({
   return (
     <div className="rounded-xl border border-border bg-surface px-3 py-2.5 shadow-xs transition hover:border-border-strong">
       <div className="flex items-start gap-3">
+        {/* A handle of its own rather than the whole card: the card is mostly
+            faders, and on a touch screen the rest of it scrolls the page. */}
+        <button
+          type="button"
+          data-slot-handle
+          disabled={!movable}
+          onPointerDown={onDragStart}
+          onKeyDown={(e) => {
+            const step = NUDGE_KEYS[e.key];
+            if (!step) return;
+            e.preventDefault();
+            onNudge(...step);
+          }}
+          title="Dra för att flytta"
+          aria-label={`Flytta ${resolvedName} — dra, eller använd piltangenterna`}
+          className="focus-ring -mr-2 -ml-2 flex h-10 w-7 flex-none cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground/70 transition select-none hover:text-parchment-100 active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <GripIcon className="h-4 w-4" />
+        </button>
+
         {/* Pause, not stop: the master transport already treats a halt as
             something you resume from, and losing a six-minute track's position
             to a mis-click is a worse default than the menu's explicit stop. */}

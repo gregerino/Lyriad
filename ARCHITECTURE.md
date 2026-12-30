@@ -305,6 +305,7 @@ PATCH  /api/scenes/:id                 Uppdatera namn/beskrivning/favorit/kampan
 DELETE /api/scenes/:id                 Radera scen (cascade slots)
 
 PATCH  /api/scenes/:id/music-slots/:slotIndex     Uppdatera slot (audio_file_id, volym, loop, fade)
+POST   /api/scenes/:id/music-slots/swap           Låt två slots byta innehåll (även i scenens sparade mixar)
 
 GET    /api/oneshot-sets                          Lista alla set + deras slots
 POST   /api/oneshot-sets                          Skapa set (+ dess 20 slot-rader), ev. i en grupp

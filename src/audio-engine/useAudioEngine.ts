@@ -88,6 +88,11 @@ export function useAudioEngine(sceneId: string, sceneName: string | undefined) {
   const setLoop = useCallback((id: string, loop: boolean) => engine.setLoop(id, loop), [engine]);
   const setMuted = useCallback((id: string, muted: boolean) => engine.setMuted(id, muted), [engine]);
   const removeTrack = useCallback((id: string) => engine.removeTrack(id), [engine]);
+  const swapTracks = useCallback(
+    (a: { id: string; groupId: string }, b: { id: string; groupId: string }) =>
+      engine.swapTracks(a, b),
+    [engine],
+  );
   const fadeIn = useCallback(
     (id: string, durationMs: number, options?: { targetVolume?: number; curve?: FadeCurve }) =>
       engine.fadeIn(id, durationMs, options),
@@ -170,6 +175,7 @@ export function useAudioEngine(sceneId: string, sceneName: string | undefined) {
     setLoop,
     setMuted,
     removeTrack,
+    swapTracks,
     fadeIn,
     fadeOut,
     crossfade,

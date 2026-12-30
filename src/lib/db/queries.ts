@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, count, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { db } from "./index";
 import {
   audioFileCollections,
@@ -276,6 +277,48 @@ export async function updateMusicSlot(
     .where(and(eq(sceneMusicSlots.sceneId, sceneId), eq(sceneMusicSlots.slotIndex, slotIndex)))
     .returning();
   return row ? toMusicSlot(row) : null;
+}
+
+/**
+ * Trades everything two music slots hold — file, name, level and loop. Moving a
+ * track to an empty slot is the same trade with nothing coming back. The
+ * scene's saved mixes store their levels by slot number, so those trade places
+ * as well; otherwise an old mix would hand each track the other one's level.
+ */
+export async function swapMusicSlots(sceneId: string, a: number, b: number): Promise<void> {
+  const source = alias(sceneMusicSlots, "source");
+  const volumes = sceneMixPresets.slotVolumes;
+  const keyA = sql`${String(a)}::text`;
+  const keyB = sql`${String(b)}::text`;
+  await db.batch([
+    db
+      .update(sceneMusicSlots)
+      .set({
+        audioFileId: sql`${source.audioFileId}`,
+        name: sql`${source.name}`,
+        volume: sql`${source.volume}`,
+        loop: sql`${source.loop}`,
+      })
+      .from(source)
+      .where(
+        and(
+          eq(sceneMusicSlots.sceneId, sceneId),
+          eq(source.sceneId, sceneId),
+          or(
+            and(eq(sceneMusicSlots.slotIndex, a), eq(source.slotIndex, b)),
+            and(eq(sceneMusicSlots.slotIndex, b), eq(source.slotIndex, a))
+          )
+        )
+      ),
+    // A slot that was empty when the mix was saved has no key at all, and the
+    // slot it trades with must end up without one too — hence the strip.
+    db
+      .update(sceneMixPresets)
+      .set({
+        slotVolumes: sql`(${volumes} - ${keyA} - ${keyB}) || jsonb_strip_nulls(jsonb_build_object(${keyA}, ${volumes} -> ${keyB}, ${keyB}, ${volumes} -> ${keyA}))`,
+      })
+      .where(eq(sceneMixPresets.sceneId, sceneId)),
+  ]);
 }
 
 function oneShotSlotValues(setId: string) {

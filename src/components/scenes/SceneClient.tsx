@@ -18,6 +18,7 @@ import { SceneTabs } from "@/components/scenes/SceneTabs";
 import { MusicSlotCard } from "@/components/slots/MusicSlotCard";
 import { OneShotPad } from "@/components/slots/OneShotPad";
 import type { SlotLoadState } from "@/components/slots/types";
+import { SLOT_ATTRIBUTE, useSlotDrag } from "@/components/slots/useSlotDrag";
 import { NoticeBar, useNotice } from "@/components/ui/Notice";
 import { Popover } from "@/components/ui/Popover";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -109,6 +110,33 @@ function replaceMusicSlot(scene: Scene, slot: MusicSlot): Scene {
   };
 }
 
+/** Trades what two slots hold, leaving the slot numbers where they are. */
+function swapSceneSlots(scene: Scene, a: number, b: number): Scene {
+  const slotA = scene.musicSlots.find((s) => s.slotIndex === a);
+  const slotB = scene.musicSlots.find((s) => s.slotIndex === b);
+  if (!slotA || !slotB) return scene;
+  return {
+    ...scene,
+    musicSlots: scene.musicSlots.map((s) =>
+      s.slotIndex === a
+        ? { ...slotB, slotIndex: a }
+        : s.slotIndex === b
+          ? { ...slotA, slotIndex: b }
+          : s
+    ),
+  };
+}
+
+/** Trades the values under two keys; a key with no value stays without one. */
+function swapKeys<T>(record: Record<string, T>, a: number, b: number): Record<string, T> {
+  const next = { ...record };
+  delete next[a];
+  delete next[b];
+  if (a in record) next[b] = record[a];
+  if (b in record) next[a] = record[b];
+  return next;
+}
+
 function replaceOneShotSlot(sets: OneShotSet[], slot: OneShotSlot): OneShotSet[] {
   return sets.map((set) =>
     set.id === slot.setId
@@ -191,6 +219,13 @@ export function SceneClient({ sceneId }: SceneClientProps) {
   const loadedMusicRef = useRef<Record<number, string>>({});
   /** Engine pad id → the audio file id currently decoded into it. */
   const loadedOneshotRef = useRef<Record<string, string>>({});
+  /**
+   * Tail of the line every write to a music slot waits in. Slots are addressed
+   * by number, so a write overtaking a swap would land on the wrong track.
+   */
+  const musicWritesRef = useRef<Promise<unknown>>(Promise.resolve());
+  /** Counts swaps, so an answer from before one isn't written over what came after. */
+  const swapCountRef = useRef(0);
   const persistTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
   const {
@@ -213,6 +248,7 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     setLoop,
     setMuted,
     removeTrack,
+    swapTracks,
     setMasterVolume,
     setGroupVolume,
     triggerOneShot,
@@ -499,7 +535,10 @@ export function SceneClient({ sceneId }: SceneClientProps) {
   function schedulePersist(key: string, fn: () => void, delay = 500) {
     const timers = persistTimers.current;
     if (timers[key]) clearTimeout(timers[key]);
-    timers[key] = setTimeout(fn, delay);
+    timers[key] = setTimeout(() => {
+      delete timers[key];
+      fn();
+    }, delay);
   }
 
   useEffect(() => {
@@ -509,10 +548,22 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     };
   }, []);
 
-  async function patchMusicSlot(
+  function queueMusicWrite<T>(write: () => Promise<T>): Promise<T> {
+    const result = musicWritesRef.current.then(write);
+    musicWritesRef.current = result.catch(() => undefined);
+    return result;
+  }
+
+  function patchMusicSlot(slotIndex: number, body: Record<string, unknown>) {
+    const swapCount = swapCountRef.current;
+    return queueMusicWrite(() => sendMusicSlotPatch(slotIndex, body, swapCount));
+  }
+
+  async function sendMusicSlotPatch(
     slotIndex: number,
-    body: Record<string, unknown>
-  ): Promise<{ ok: boolean; status: number; error?: string }> {
+    body: Record<string, unknown>,
+    swapCount: number
+  ): Promise<{ ok: boolean; status: number; error?: string; stale?: boolean }> {
     try {
       const res = await fetch(`/api/scenes/${sceneId}/music-slots/${slotIndex}`, {
         method: "PATCH",
@@ -521,13 +572,27 @@ export function SceneClient({ sceneId }: SceneClientProps) {
       });
       if (!res.ok) {
         const errBody = await res.json().catch(() => null);
-        return { ok: false, status: res.status, error: errBody?.error };
+        return {
+          ok: false,
+          status: res.status,
+          error: errBody?.error,
+          stale: swapCount !== swapCountRef.current,
+        };
       }
       const { slot } = await res.json();
-      setScene((prev) => (prev ? replaceMusicSlot(prev, slot) : prev));
+      // The number may belong to another track by now; the desk already shows
+      // the edit itself, moved along with its own.
+      if (swapCount === swapCountRef.current) {
+        setScene((prev) => (prev ? replaceMusicSlot(prev, slot) : prev));
+      }
       return { ok: true, status: res.status };
     } catch {
-      return { ok: false, status: 0, error: "Nätverksfel" };
+      return {
+        ok: false,
+        status: 0,
+        error: "Nätverksfel",
+        stale: swapCount !== swapCountRef.current,
+      };
     }
   }
 
@@ -561,13 +626,14 @@ export function SceneClient({ sceneId }: SceneClientProps) {
    * silently keeping a value the server rejected is the worst of both.
    */
   function persist(
-    run: () => Promise<{ ok: boolean; error?: string }>,
+    run: () => Promise<{ ok: boolean; error?: string; stale?: boolean }>,
     revert: () => void,
     message: string
   ) {
     void run().then((result) => {
       if (result.ok) return;
-      revert();
+      // Reverting addresses the slot by number, which a swap has since reused.
+      if (!result.stale) revert();
       notify(result.error ?? message, { tone: "danger" });
     });
   }
@@ -622,6 +688,105 @@ export function SceneClient({ sceneId }: SceneClientProps) {
       }
     }
     setMusicAssigning((prev) => ({ ...prev, [slotIndex]: false }));
+  }
+
+  /** A slot whose audio or assignment is still on its way in has nothing settled to move. */
+  function isMusicSlotBusy(slotIndex: number): boolean {
+    return (
+      musicLoadState[slotIndex]?.status === "loading" || (musicAssigning[slotIndex] ?? false)
+    );
+  }
+
+  function canSwapMusicSlots(from: number, to: number): boolean {
+    return from !== to && !isMusicSlotBusy(from) && !isMusicSlotBusy(to);
+  }
+
+  /** The page's own half of a swap. Its own inverse, so a refused one is undone by repeating it. */
+  function applyMusicSwap(from: number, to: number) {
+    swapCountRef.current += 1;
+    swapTracks(
+      { id: musicTrackId(from), groupId: musicGroupId(from) },
+      { id: musicTrackId(to), groupId: musicGroupId(to) }
+    );
+    // Kept in step with the engine, or the sync effect would take the moved
+    // files for new assignments and reload them out from under the music.
+    loadedMusicRef.current = swapKeys(loadedMusicRef.current, from, to);
+    setMusicLoadState((prev) => swapKeys(prev, from, to));
+    setMusicSlotErrors((prev) => ({ ...prev, [from]: null, [to]: null }));
+    setScene((prev) => (prev ? swapSceneSlots(prev, from, to) : prev));
+    setMixPresets((prev) =>
+      prev.map((preset) => ({ ...preset, slotVolumes: swapKeys(preset.slotVolumes, from, to) }))
+    );
+  }
+
+  /**
+   * Moves a track to another slot, trading places with whatever is there. The
+   * name, level and loop go with it, and a playing track plays straight on.
+   */
+  async function swapMusicSlots(from: number, to: number) {
+    if (!scene || !canSwapMusicSlots(from, to)) return;
+
+    // An "Ångra" still showing would put its track back into a slot number that
+    // now belongs to another one.
+    dismiss();
+
+    // A level still waiting out its debounce is saved now, ahead of the swap,
+    // while its slot number still means the same track.
+    for (const slotIndex of [from, to]) {
+      const key = `music-volume-${slotIndex}`;
+      const timer = persistTimers.current[key];
+      if (!timer) continue;
+      clearTimeout(timer);
+      delete persistTimers.current[key];
+      const volume = scene.musicSlots.find((s) => s.slotIndex === slotIndex)?.volume;
+      if (volume !== undefined) void patchMusicSlot(slotIndex, { volume });
+    }
+
+    applyMusicSwap(from, to);
+    const swapCount = swapCountRef.current;
+
+    const ok = await queueMusicWrite(async () => {
+      const res = await fetch(`/api/scenes/${sceneId}/music-slots/swap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ from, to }),
+      }).catch(() => null);
+      return res?.ok ?? false;
+    });
+    if (ok) return;
+    notify("Flytten kunde inte sparas.", { tone: "danger" });
+    if (swapCount === swapCountRef.current) {
+      applyMusicSwap(from, to);
+      return;
+    }
+    // More has moved since, so this one can't simply be taken back. The server
+    // knows where everything is; that may reload a track, but never the wrong one.
+    await musicWritesRef.current;
+    const res = await fetch(`/api/scenes/${sceneId}`).catch(() => null);
+    if (!res?.ok) return;
+    const { scene: stored } = await res.json();
+    setScene(stored);
+  }
+
+  const slotDrag = useSlotDrag({
+    canDrop: canSwapMusicSlots,
+    onDrop: (from, to) => void swapMusicSlots(from, to),
+  });
+
+  function nudgeMusicSlot(slotIndex: number, columns: number, rows: number) {
+    const column = Math.floor((slotIndex - 1) / MUSIC_COLUMN_SIZE) + columns;
+    const row = ((slotIndex - 1) % MUSIC_COLUMN_SIZE) + rows;
+    if (column < 0 || column > 1 || row < 0 || row >= MUSIC_COLUMN_SIZE) return;
+    const target = column * MUSIC_COLUMN_SIZE + row + 1;
+    if (!canSwapMusicSlots(slotIndex, target)) return;
+    void swapMusicSlots(slotIndex, target);
+    // The track moved but the focused handle didn't; follow it, so the next
+    // press carries on with the same track.
+    setTimeout(() => {
+      document
+        .querySelector<HTMLElement>(`[${SLOT_ATTRIBUTE}="${target}"] [data-slot-handle]`)
+        ?.focus();
+    });
   }
 
   async function assignOneShotSlot(setId: string, slotIndex: number, audioFileId: string) {
@@ -1265,33 +1430,47 @@ export function SceneClient({ sceneId }: SceneClientProps) {
         {!isCollapsed && (
           <div className="flex flex-col gap-3">
             {column.slots.map((slot) => (
-              <MusicSlotCard
+              <div
                 key={slot.slotIndex}
-                slot={slot}
-                file={slot.audioFileId ? (audioFilesById.get(slot.audioFileId) ?? null) : null}
-                libraryFiles={musicLibraryFiles}
-                collections={collections}
-                track={tracks[musicTrackId(slot.slotIndex)]}
-                loadState={musicLoadState[slot.slotIndex] ?? { status: "idle" }}
-                assigning={musicAssigning[slot.slotIndex] ?? false}
-                assignError={musicSlotErrors[slot.slotIndex] ?? null}
-                onAssign={(audioFileId) => void assignMusicSlot(slot.slotIndex, audioFileId)}
-                onUploaded={addUploadedFile}
-                onClear={() => void clearMusicSlot(slot.slotIndex)}
-                onRetry={() => {
-                  if (slot.audioFileId)
-                    void loadMusicAudio(slot.slotIndex, slot.audioFileId, slot.volume, slot.loop);
-                }}
-                onPlay={() => startMusic(slot.slotIndex)}
-                onPause={() => pauseMusic(slot.slotIndex)}
-                onStop={() => stopMusic(slot.slotIndex)}
-                onSeek={(position) => seek(musicTrackId(slot.slotIndex), position)}
-                getPosition={getPosition}
-                onVolumeChange={(volume) => handleMusicVolume(slot.slotIndex, volume)}
-                onLoopChange={(loop) => handleMusicLoop(slot.slotIndex, loop)}
-                onMuteChange={(muted) => handleMusicMute(slot.slotIndex, muted)}
-                onRename={(name) => handleMusicName(slot.slotIndex, name)}
-              />
+                {...{ [SLOT_ATTRIBUTE]: slot.slotIndex }}
+                className={`rounded-xl ${
+                  slotDrag.from === slot.slotIndex
+                    ? "relative z-30 opacity-90 shadow-lg"
+                    : slotDrag.over === slot.slotIndex
+                      ? "ring-2 ring-ember-400/70"
+                      : ""
+                }`}
+              >
+                <MusicSlotCard
+                  slot={slot}
+                  file={slot.audioFileId ? (audioFilesById.get(slot.audioFileId) ?? null) : null}
+                  libraryFiles={musicLibraryFiles}
+                  collections={collections}
+                  track={tracks[musicTrackId(slot.slotIndex)]}
+                  loadState={musicLoadState[slot.slotIndex] ?? { status: "idle" }}
+                  assigning={musicAssigning[slot.slotIndex] ?? false}
+                  assignError={musicSlotErrors[slot.slotIndex] ?? null}
+                  onAssign={(audioFileId) => void assignMusicSlot(slot.slotIndex, audioFileId)}
+                  onUploaded={addUploadedFile}
+                  onClear={() => void clearMusicSlot(slot.slotIndex)}
+                  onRetry={() => {
+                    if (slot.audioFileId)
+                      void loadMusicAudio(slot.slotIndex, slot.audioFileId, slot.volume, slot.loop);
+                  }}
+                  onPlay={() => startMusic(slot.slotIndex)}
+                  onPause={() => pauseMusic(slot.slotIndex)}
+                  onStop={() => stopMusic(slot.slotIndex)}
+                  onSeek={(position) => seek(musicTrackId(slot.slotIndex), position)}
+                  getPosition={getPosition}
+                  onVolumeChange={(volume) => handleMusicVolume(slot.slotIndex, volume)}
+                  onLoopChange={(loop) => handleMusicLoop(slot.slotIndex, loop)}
+                  onMuteChange={(muted) => handleMusicMute(slot.slotIndex, muted)}
+                  onRename={(name) => handleMusicName(slot.slotIndex, name)}
+                  movable={!isMusicSlotBusy(slot.slotIndex)}
+                  onDragStart={(event) => slotDrag.start(slot.slotIndex, event)}
+                  onNudge={(columns, rows) => nudgeMusicSlot(slot.slotIndex, columns, rows)}
+                />
+              </div>
             ))}
           </div>
         )}

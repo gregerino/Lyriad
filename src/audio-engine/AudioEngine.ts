@@ -480,6 +480,26 @@ export class AudioEngine {
     return track;
   }
 
+  /**
+   * The track `element` plays for, if any slot still holds it. Looked up by the
+   * element rather than by the id it was loaded under, because a track keeps
+   * its element when it moves to another slot (see swapTracks).
+   */
+  private trackOf(element: HTMLAudioElement): Track | undefined {
+    for (const track of this.tracks.values()) {
+      if (track.element === element) return track;
+    }
+    return undefined;
+  }
+
+  /** The slot id holding `track` right now, or null once it has been removed. */
+  private idOf(track: Track): string | null {
+    for (const [id, candidate] of this.tracks) {
+      if (candidate === track) return id;
+    }
+    return null;
+  }
+
   private getOneShotSlot(id: string): OneShotSlot {
     const slot = this.oneShots.get(id);
     if (!slot) throw new Error(`Unknown one-shot slot: ${id}`);
@@ -653,10 +673,10 @@ export class AudioEngine {
     // it back by hand means "loop på" holds in that case too. Otherwise this just
     // keeps the UI honest about a track that reached its end on its own.
     element.addEventListener("ended", () => {
-      const current = this.tracks.get(id);
+      const current = this.trackOf(element);
       // Only for the track this element still belongs to — a reassigned slot's
       // old element must not drag the new one's playback along with it.
-      if (current?.element === element && element.loop) {
+      if (current && element.loop) {
         // A source that can't seek (no byte-range support) ignores the rewind,
         // so reload it instead — that starts from 0 without seeking at all.
         if (element.seekable.length === 0) element.load();
@@ -669,9 +689,9 @@ export class AudioEngine {
       // Running out pauses the element without going through halt(), so a
       // renewed URL has to be picked up here as well. Left waiting, the next
       // play would start on the old one, and go on doing so until a reload.
-      if (current?.element === element && !element.loop) this.takePendingUrl(current);
+      if (current && !element.loop) this.takePendingUrl(current);
       // A track that ran out may have been the last one anyone could hear.
-      if (current?.element === element) this.releaseParkedIfAlone();
+      if (current) this.releaseParkedIfAlone();
       this.notify();
     });
 
@@ -679,30 +699,30 @@ export class AudioEngine {
     // playback starts (see mediaDuration). It is read off the element on every
     // notify, so the scrubber and the time left just need telling when it does.
     element.addEventListener("durationchange", () => {
-      if (this.tracks.get(id)?.element === element) this.notify();
+      if (this.trackOf(element)) this.notify();
     });
 
     // Past this point a failure is the stream giving out under a loaded track —
     // most often its signed URL running out mid-session. Left alone the track
     // just stops, and play does nothing until the page is reloaded.
     element.addEventListener("error", () => {
-      const current = this.tracks.get(id);
-      if (current?.element === element) void this.recover(id, current);
+      const current = this.trackOf(element);
+      if (current) void this.recover(current);
     });
     element.addEventListener("waiting", () => {
-      const current = this.tracks.get(id);
-      if (current?.element !== element || current.stallTimer !== null) return;
+      const current = this.trackOf(element);
+      if (!current || current.stallTimer !== null) return;
       current.stallTimer = setTimeout(() => {
         current.stallTimer = null;
         if (!element.paused && element.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) {
-          void this.recover(id, current);
+          void this.recover(current);
         }
       }, STALL_RECOVER_MS);
     });
     for (const type of ["playing", "pause"] as const) {
       element.addEventListener(type, () => {
-        const current = this.tracks.get(id);
-        if (current?.element !== element) return;
+        const current = this.trackOf(element);
+        if (!current) return;
         if (current.stallTimer !== null) {
           clearTimeout(current.stallTimer);
           current.stallTimer = null;
@@ -741,7 +761,7 @@ export class AudioEngine {
     if (track.levelGain && this.audioContext) tapLevel(id, this.audioContext, track.levelGain);
     this.applyTrackVolume(track);
     if (renewUrl) {
-      track.renewTimer = setInterval(() => void this.renewSource(id, track), renewUrl.everyMs);
+      track.renewTimer = setInterval(() => void this.renewSource(track), renewUrl.everyMs);
     }
     this.tracks.set(id, track);
     this.notify();
@@ -753,10 +773,10 @@ export class AudioEngine {
    * URL until it is really paused: changing an element's source pauses it, and
    * on iOS over Bluetooth that cuts every other track out too (see halt()).
    */
-  private async renewSource(id: string, track: Track): Promise<void> {
+  private async renewSource(track: Track): Promise<void> {
     if (!track.renewUrl) return;
     const url = await track.renewUrl.resolve().catch(() => null);
-    if (!url || this.tracks.get(id) !== track) return;
+    if (!url || this.idOf(track) === null) return;
     debugLog(`renew ${track.name} paused=${track.element.paused}`);
     if (track.element.paused) this.swapSource(track, url);
     else track.pendingUrl = url;
@@ -781,7 +801,7 @@ export class AudioEngine {
     // Not pendingUrl: that one slept through its renewals just the same.
     const url = await renewUrl.resolve().catch(() => null);
     // Gone, or already given a newer URL, while this one was being fetched.
-    const current = [...this.tracks.values()].includes(track);
+    const current = this.idOf(track) !== null;
     if (!url || !current || track.urlSetAt !== staleSince) return;
     debugLog(`refresh stale ${track.name}`);
     this.swapSource(track, url);
@@ -792,13 +812,13 @@ export class AudioEngine {
    * position, and playing again if it was. Gives up after a few tries in a
    * row, for a file that has really gone.
    */
-  private async recover(id: string, track: Track): Promise<void> {
+  private async recover(track: Track): Promise<void> {
     if (!track.renewUrl || track.recoveries >= MAX_RECOVERIES) return;
     track.recoveries++;
     debugLog(`recover ${track.name} try=${track.recoveries}`);
     const url =
       track.pendingUrl ?? (await track.renewUrl.resolve().catch(() => null));
-    if (!url || this.tracks.get(id) !== track) return;
+    if (!url || this.idOf(track) === null) return;
     this.swapSource(track, url);
   }
 
@@ -1363,10 +1383,13 @@ export class AudioEngine {
     const settle = options.then ?? "stop";
 
     this.rampFade(track, 0, durationMs, curve, () => {
+      // Asked for again: the track may have moved slots while it faded.
+      const currentId = this.idOf(track);
+      if (currentId === null) return;
       // "pause" keeps the playhead where the fade left it, so a later fade in
       // resumes rather than restarts — what a master play/pause toggle implies.
-      if (settle === "stop") this.stop(id);
-      else if (settle === "pause") this.pause(id);
+      if (settle === "stop") this.stop(currentId);
+      else if (settle === "pause") this.pause(currentId);
     });
   }
 
@@ -1466,6 +1489,29 @@ export class AudioEngine {
    */
   removeAllOneShots(): void {
     for (const id of [...this.oneShots.keys()]) this.removeOneShotSlot(id);
+  }
+
+  /**
+   * Trades the tracks held under two ids; either may be empty, which makes it a
+   * move. Nothing is reloaded, paused or restarted — a playing track plays
+   * straight through — so only the bus it answers to can change how it sounds.
+   */
+  swapTracks(a: { id: string; groupId: string }, b: { id: string; groupId: string }): void {
+    const trackA = this.tracks.get(a.id);
+    const trackB = this.tracks.get(b.id);
+    this.tracks.delete(a.id);
+    this.tracks.delete(b.id);
+    for (const [slot, track] of [
+      [a, trackB],
+      [b, trackA],
+    ] as const) {
+      if (!track) continue;
+      this.ensureGroup(slot.groupId);
+      track.groupId = slot.groupId;
+      this.tracks.set(slot.id, track);
+      this.applyTrackVolume(track);
+    }
+    this.notify();
   }
 
   removeTrack(id: string): void {
