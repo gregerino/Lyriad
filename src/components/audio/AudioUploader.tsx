@@ -8,7 +8,14 @@ import {
   isAllowedAudioFilename,
   MAX_AUDIO_UPLOAD_BYTES,
 } from "@/lib/audio/limits";
-import type { AudioCategory, AudioFileWithMeta, OneShotSet, Scene } from "@/types/domain";
+import type {
+  AudioCategory,
+  AudioFileWithMeta,
+  Collection,
+  OneShotSet,
+  Scene,
+} from "@/types/domain";
+import { CollectionPicker } from "./CollectionPicker";
 import { uploadWithProgress } from "./uploadWithProgress";
 
 type FreeSlot =
@@ -31,6 +38,9 @@ type AudioUploaderProps = {
   oneShotSetId?: string;
   /** When set, locks the category to this value and hides the category selector. */
   category?: AudioCategory | null;
+  /** When set along with onCreateCollection, uploads can be filed as they come in. */
+  collections?: Collection[];
+  onCreateCollection?: (name: string) => Promise<Collection | null>;
   /**
    * Handed the finished library row, playback URL and all — a caller that means
    * to use the file straight away (a slot filling itself) can then do so without
@@ -137,12 +147,18 @@ export function AudioUploader({
   sceneId,
   oneShotSetId,
   category,
+  collections,
+  onCreateCollection,
   onUploaded,
   onAssigned,
 }: AudioUploaderProps) {
   const [status, setStatus] = useState<Status>({ step: "idle" });
   const [dragActive, setDragActive] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState<AudioCategory | null>(null);
+  /** Kept between uploads: files for the same collection tend to come in a row. */
+  const [targetIds, setTargetIds] = useState<string[]>([]);
+  const [choosingCollections, setChoosingCollections] = useState(false);
+  const targets = (collections ?? []).filter((c) => targetIds.includes(c.id));
   const categoryLocked = category !== undefined;
   const effectiveCategory = categoryLocked ? category : selectedCategory;
   const inputRef = useRef<HTMLInputElement>(null);
@@ -229,7 +245,26 @@ export function AudioUploader({
         throw new Error(body?.error ?? "Kunde inte spara filmetadata");
       }
       const { audioFile }: { audioFile: AudioFileWithMeta } = await registerRes.json();
+
+      const filed = await Promise.all(
+        targets.map((collection) =>
+          fetch(`/api/collections/${collection.id}/members`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ add: [audioFile.id] }),
+          })
+            .then((res) => res.ok)
+            .catch(() => false)
+        )
+      );
+      audioFile.collectionIds = targets.filter((_, i) => filed[i]).map((c) => c.id);
+      // The file is in the library whether or not it could be filed.
       onUploaded?.(audioFile);
+      if (filed.includes(false)) {
+        throw new Error(
+          `${file.name} laddades upp, men kunde inte läggas i alla valda samlingar.`
+        );
+      }
 
       const freeSlots = await computeFreeSlots();
       if (freeSlots.length > 0) {
@@ -297,6 +332,39 @@ export function AudioUploader({
               {AUDIO_CATEGORY_LABELS[c]}
             </button>
           ))}
+        </div>
+      )}
+      {(status.step === "idle" || status.step === "error") && collections && onCreateCollection && (
+        <div className="flex flex-col gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => setChoosingCollections((v) => !v)}
+            aria-expanded={choosingCollections}
+            className="focus-ring flex items-center gap-2 rounded-md text-left"
+          >
+            <span className="flex-none text-muted-foreground">Samling:</span>
+            <span className="min-w-0 flex-1 truncate text-parchment-100">
+              {targets.length > 0 ? targets.map((c) => c.name).join(", ") : "Ingen"}
+            </span>
+            <span className="flex-none text-ember-300">
+              {choosingCollections ? "Klar" : "Välj"}
+            </span>
+          </button>
+          {choosingCollections && (
+            <CollectionPicker
+              collections={collections}
+              stateOf={(id) => (targetIds.includes(id) ? "all" : "none")}
+              onToggle={(id, add) =>
+                setTargetIds((prev) => (add ? [...prev, id] : prev.filter((t) => t !== id)))
+              }
+              onCreate={async (name) => {
+                const collection = await onCreateCollection(name);
+                if (!collection) return "Kunde inte skapa samlingen";
+                setTargetIds((prev) => [...prev, collection.id]);
+                return null;
+              }}
+            />
+          )}
         </div>
       )}
       {(status.step === "idle" || status.step === "error") && (

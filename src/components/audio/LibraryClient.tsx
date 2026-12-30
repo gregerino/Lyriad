@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AudioFileList } from "@/components/audio/AudioFileList";
 import { AudioUploader } from "@/components/audio/AudioUploader";
 import { CollectionArtwork } from "@/components/audio/CollectionArtwork";
@@ -25,6 +25,8 @@ export function LibraryClient() {
   const [collections, setCollections] = useState<Collection[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const membershipWritesRef = useRef<Promise<unknown>>(Promise.resolve());
+  const [membershipError, setMembershipError] = useState<string | null>(null);
 
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
 
@@ -45,6 +47,46 @@ export function LibraryClient() {
     } finally {
       setLoading(false);
     }
+  }
+
+  /**
+   * Shown at once and saved behind it: filing a library is dozens of these in a
+   * row, and refetching the lot between each made every tick wait.
+   */
+  async function setMembership(collectionId: string, fileIds: string[], add: boolean) {
+    setMembershipError(null);
+    setAudioFiles((prev) =>
+      prev.map((file) => {
+        if (!fileIds.includes(file.id)) return file;
+        const others = file.collectionIds.filter((id) => id !== collectionId);
+        return { ...file, collectionIds: add ? [...others, collectionId] : others };
+      })
+    );
+    // One at a time: a tick quickly taken back must not be saved in reverse.
+    const write = membershipWritesRef.current.then(() =>
+      fetch(`/api/collections/${collectionId}/members`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(add ? { add: fileIds } : { remove: fileIds }),
+      }).catch(() => null)
+    );
+    membershipWritesRef.current = write;
+    const res = await write;
+    if (res?.ok) return;
+    setMembershipError("Ändringen i samlingen kunde inte sparas.");
+    await loadAll();
+  }
+
+  async function createCollection(name: string): Promise<Collection | null> {
+    const res = await fetch("/api/collections", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    }).catch(() => null);
+    if (!res?.ok) return null;
+    const { collection }: { collection: Collection } = await res.json();
+    setCollections((prev) => [...prev, collection]);
+    return collection;
   }
 
   useEffect(() => {
@@ -138,7 +180,11 @@ export function LibraryClient() {
               </Tooltip>
             )}
           >
-            <AudioUploader onUploaded={() => void loadAll()} />
+            <AudioUploader
+              collections={collections}
+              onCreateCollection={createCollection}
+              onUploaded={() => void loadAll()}
+            />
           </Popover>
         </div>
       </div>
@@ -216,6 +262,11 @@ export function LibraryClient() {
           <AudioFileList
             files={audioFiles}
             collections={collections}
+            membershipError={membershipError}
+            onSetMembership={(collectionId, fileIds, add) =>
+              void setMembership(collectionId, fileIds, add)
+            }
+            onCreateCollection={createCollection}
             onChanged={() => void loadAll()}
           />
         </>

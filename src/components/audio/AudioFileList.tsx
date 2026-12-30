@@ -1,8 +1,10 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { CollectionPicker } from "@/components/audio/CollectionPicker";
+import { Popover } from "@/components/ui/Popover";
 import { Tooltip } from "@/components/ui/Tooltip";
-import { TrashIcon } from "@/components/ui/icons";
+import { PlusIcon, TrashIcon } from "@/components/ui/icons";
 import { AUDIO_CATEGORIES, AUDIO_CATEGORY_LABELS, formatBytes } from "@/lib/audio/limits";
 import type { AudioCategory, AudioFileWithMeta, Collection } from "@/types/domain";
 
@@ -11,6 +13,11 @@ type TypeFilter = "all" | AudioCategory;
 type AudioFileListProps = {
   files: AudioFileWithMeta[];
   collections: Collection[];
+  /** Set when a collection change was refused and has been rolled back. */
+  membershipError: string | null;
+  onSetMembership: (collectionId: string, fileIds: string[], add: boolean) => void;
+  /** Resolves to the new collection, or null if it couldn't be created. */
+  onCreateCollection: (name: string) => Promise<Collection | null>;
   /** Called after anything that changes what the server holds. */
   onChanged: () => void;
 };
@@ -22,12 +29,24 @@ type AudioFileListProps = {
  * collection in one go is the fast path for a fresh library, so selection lives
  * here rather than on each card.
  */
-export function AudioFileList({ files, collections, onChanged }: AudioFileListProps) {
+export function AudioFileList({
+  files,
+  collections,
+  membershipError,
+  onSetMembership,
+  onCreateCollection,
+  onChanged,
+}: AudioFileListProps) {
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
   const [onlyUnfiled, setOnlyUnfiled] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [bulkTargetCollection, setBulkTargetCollection] = useState<string>("");
+  /**
+   * The file whose collection picker is open. It stays listed under "Utan
+   * samling" until the picker closes — otherwise its first tick would take the
+   * row away, picker and all, before a second one could be made.
+   */
+  const [filingId, setFilingId] = useState<string | null>(null);
   // Deleting takes the file out of every scene and pad it sits in, so it always
   // goes through a confirmation step — one file at a time from its own row, or
   // the whole selection at once from the bar above.
@@ -45,11 +64,13 @@ export function AudioFileList({ files, collections, onChanged }: AudioFileListPr
     const q = search.trim().toLowerCase();
     return files.filter((file) => {
       if (typeFilter !== "all" && file.category !== typeFilter) return false;
-      if (onlyUnfiled && file.collectionIds.length > 0) return false;
+      if (onlyUnfiled && file.collectionIds.length > 0 && file.id !== filingId) return false;
       if (q && !file.filename.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [files, search, typeFilter, onlyUnfiled]);
+  }, [files, search, typeFilter, onlyUnfiled, filingId]);
+  const allFilteredSelected =
+    filtered.length > 0 && filtered.every((file) => selectedIds.has(file.id));
 
   const unfiledCount = useMemo(
     () => files.filter((f) => f.collectionIds.length === 0).length,
@@ -58,6 +79,10 @@ export function AudioFileList({ files, collections, onChanged }: AudioFileListPr
   const isFiltered = search.trim() !== "" || typeFilter !== "all" || onlyUnfiled;
 
   const selectedIdList = useMemo(() => Array.from(selectedIds), [selectedIds]);
+  const selectedFiles = useMemo(
+    () => files.filter((file) => selectedIds.has(file.id)),
+    [files, selectedIds]
+  );
   const selectedSlotUsage = useMemo(
     () =>
       files.reduce(
@@ -89,26 +114,24 @@ export function AudioFileList({ files, collections, onChanged }: AudioFileListPr
     onChanged();
   }
 
-  async function addSelectionToCollection() {
-    if (selectedIds.size === 0 || !bulkTargetCollection) return;
-    const res = await fetch(`/api/collections/${bulkTargetCollection}/members`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ add: Array.from(selectedIds) }),
-    });
-    if (!res.ok) return;
-    setSelectedIds(new Set());
-    onChanged();
+  /** Creates a collection with the given files already in it; resolves to an error message or null. */
+  async function createWith(name: string, fileIds: string[]): Promise<string | null> {
+    const collection = await onCreateCollection(name);
+    if (!collection) return "Kunde inte skapa samlingen";
+    onSetMembership(collection.id, fileIds, true);
+    return null;
   }
 
-  async function removeFromCollection(fileId: string, collectionId: string) {
-    const res = await fetch(`/api/collections/${collectionId}/members`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ remove: [fileId] }),
+  function toggleAllFiltered() {
+    setConfirmingBulkDelete(false);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const file of filtered) {
+        if (allFilteredSelected) next.delete(file.id);
+        else next.add(file.id);
+      }
+      return next;
     });
-    if (!res.ok) return;
-    onChanged();
   }
 
   async function deleteFiles(ids: string[]) {
@@ -205,26 +228,38 @@ export function AudioFileList({ files, collections, onChanged }: AudioFileListPr
           <span className="text-sm text-parchment-100">
             {selectedIds.size} {selectedIds.size === 1 ? "fil markerad" : "filer markerade"}
           </span>
-          <select
-            value={bulkTargetCollection}
-            onChange={(e) => setBulkTargetCollection(e.target.value)}
-            className="focus-ring rounded-md border border-border-strong bg-background px-2.5 py-1.5 text-xs text-parchment-100 focus:border-ember-400"
+          <Popover
+            align="left"
+            panelClassName="w-72 max-w-[calc(100vw-2rem)]"
+            trigger={({ open, toggle }) => (
+              <button
+                type="button"
+                onClick={toggle}
+                aria-expanded={open}
+                className={`focus-ring flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs transition ${
+                  open
+                    ? "border-ember-400/60 bg-ember-400/10 text-ember-300"
+                    : "border-border-strong text-parchment-200 hover:border-ember-400/60 hover:text-ember-300"
+                }`}
+              >
+                <PlusIcon className="h-3.5 w-3.5" />
+                Lägg i samling
+              </button>
+            )}
           >
-            <option value="">Välj samling…</option>
-            {collections.map((collection) => (
-              <option key={collection.id} value={collection.id}>
-                {collection.category ? `${collection.category} · ${collection.name}` : collection.name}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={() => void addSelectionToCollection()}
-            disabled={!bulkTargetCollection}
-            className="focus-ring rounded-md border border-border-strong px-3 py-1.5 text-xs text-parchment-200 transition hover:border-ember-400/60 hover:text-ember-300 disabled:opacity-40"
-          >
-            Lägg till i samling
-          </button>
+            <CollectionPicker
+              collections={collections}
+              stateOf={(collectionId) => {
+                const inside = selectedFiles.filter((f) =>
+                  f.collectionIds.includes(collectionId)
+                ).length;
+                if (inside === 0) return "none";
+                return inside === selectedFiles.length ? "all" : "some";
+              }}
+              onToggle={(collectionId, add) => onSetMembership(collectionId, selectedIdList, add)}
+              onCreate={(name) => createWith(name, selectedIdList)}
+            />
+          </Popover>
           <button
             type="button"
             onClick={() => (confirmingBulkDelete ? void deleteFiles(selectedIdList) : setConfirmingBulkDelete(true))}
@@ -250,6 +285,7 @@ export function AudioFileList({ files, collections, onChanged }: AudioFileListPr
         </div>
       )}
 
+      {membershipError && <p className="text-sm text-danger-foreground">{membershipError}</p>}
       {deleteError && <p className="text-sm text-danger-foreground">{deleteError}</p>}
 
       {files.length === 0 && (
@@ -262,6 +298,18 @@ export function AudioFileList({ files, collections, onChanged }: AudioFileListPr
         <p className="text-sm text-muted-foreground">
           {isFiltered ? "Inga ljudfiler matchar filtret." : "Inga ljudfiler att visa."}
         </p>
+      )}
+
+      {filtered.length > 0 && (
+        <label className="flex w-fit cursor-pointer items-center gap-3 px-3 text-xs text-parchment-300">
+          <input
+            type="checkbox"
+            checked={allFilteredSelected}
+            onChange={toggleAllFiltered}
+            className="focus-ring lyriad-checkbox h-3.5 w-3.5 flex-none"
+          />
+          {isFiltered ? `Markera alla ${filtered.length} som visas` : "Markera alla"}
+        </label>
       )}
 
       <div className="flex flex-col gap-2">
@@ -355,7 +403,7 @@ export function AudioFileList({ files, collections, onChanged }: AudioFileListPr
                     {collectionsById.get(collectionId)?.name ?? "Okänd samling"}
                     <button
                       type="button"
-                      onClick={() => void removeFromCollection(file.id, collectionId)}
+                      onClick={() => onSetMembership(collectionId, [file.id], false)}
                       aria-label={`Ta bort ${file.filename} från ${
                         collectionsById.get(collectionId)?.name ?? "samlingen"
                       }`}
@@ -365,9 +413,44 @@ export function AudioFileList({ files, collections, onChanged }: AudioFileListPr
                     </button>
                   </span>
                 ))}
-                {file.collectionIds.length === 0 && (
-                  <span className="text-xs text-muted-foreground">Utan samling</span>
-                )}
+                <Popover
+                  align="left"
+                  panelClassName="w-72 max-w-[calc(100vw-2rem)]"
+                  trigger={({ open, toggle }) => (
+                    <button
+                      type="button"
+                      onClick={toggle}
+                      aria-expanded={open}
+                      aria-label={`Lägg ${file.filename} i samling`}
+                      className={`focus-ring flex items-center gap-1 rounded-full border border-dashed px-2 py-0.5 text-xs transition ${
+                        open
+                          ? "border-ember-400/60 bg-ember-400/10 text-ember-300"
+                          : "border-border-strong text-muted-foreground hover:border-ember-400/40 hover:text-ember-300"
+                      }`}
+                    >
+                      <PlusIcon className="h-3 w-3" />
+                      Samling
+                    </button>
+                  )}
+                >
+                  <WhileOpen
+                    onOpen={() => setFilingId(file.id)}
+                    onClose={() =>
+                      setFilingId((current) => (current === file.id ? null : current))
+                    }
+                  >
+                    <CollectionPicker
+                      collections={collections}
+                      stateOf={(collectionId) =>
+                        file.collectionIds.includes(collectionId) ? "all" : "none"
+                      }
+                      onToggle={(collectionId, add) =>
+                        onSetMembership(collectionId, [file.id], add)
+                      }
+                      onCreate={(name) => createWith(name, [file.id])}
+                    />
+                  </WhileOpen>
+                </Popover>
               </div>
             </div>
           </div>
@@ -375,4 +458,22 @@ export function AudioFileList({ files, collections, onChanged }: AudioFileListPr
       </div>
     </section>
   );
+}
+
+/** Reports when a popover's contents appear and disappear, which is when it opens and closes. */
+function WhileOpen({
+  onOpen,
+  onClose,
+  children,
+}: {
+  onOpen: () => void;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  useEffect(() => {
+    onOpen();
+    return onClose;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- about mounting and unmounting only; the callbacks are new on every render
+  }, []);
+  return children;
 }
