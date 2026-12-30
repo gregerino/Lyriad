@@ -215,7 +215,7 @@ Policy**:
 Gäller direkt utan redeploy. R2 stödjer inte wildcard-origins, så lägg till
 varje domän (prod + ev. preview-URL:er) explicit.
 
-**Validering:** endast mp3/wav/ogg tillåts (kontrolleras på filändelsen,
+**Validering:** endast mp3/m4a/wav/ogg tillåts (kontrolleras på filändelsen,
 inte webbläsarens `Content-Type`, som är opålitlig för wav/ogg), och max
 filstorlek är 200 MB (`MAX_AUDIO_UPLOAD_BYTES` i `src/lib/audio/limits.ts`).
 Storleken skickas med i begäran om uppladdnings-URL och kontrolleras igen

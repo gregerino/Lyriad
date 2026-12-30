@@ -4,6 +4,8 @@ import { useRef, useState } from "react";
 import {
   AUDIO_CATEGORIES,
   AUDIO_CATEGORY_LABELS,
+  AUDIO_FILE_ACCEPT,
+  AUDIO_FORMATS_LABEL,
   formatBytes,
   isAllowedAudioFilename,
   MAX_AUDIO_UPLOAD_BYTES,
@@ -198,7 +200,7 @@ export function AudioUploader({
 
   async function handleFile(file: File) {
     if (!isAllowedAudioFilename(file.name)) {
-      setStatus({ step: "error", message: "Filtypen stöds inte. Använd mp3, wav eller ogg." });
+      setStatus({ step: "error", message: `Filtypen stöds inte. Använd ${AUDIO_FORMATS_LABEL}.` });
       return;
     }
     if (file.size > MAX_AUDIO_UPLOAD_BYTES) {
@@ -223,7 +225,7 @@ export function AudioUploader({
       }
       const { uploadUrl, r2Key, mimeType } = await uploadUrlRes.json();
 
-      await uploadWithProgress(uploadUrl, file, (progress) =>
+      await uploadWithProgress(uploadUrl, file, mimeType, (progress) =>
         setStatus({ step: "uploading", filename: file.name, progress })
       );
 
@@ -398,7 +400,7 @@ export function AudioUploader({
           <input
             ref={inputRef}
             type="file"
-            accept="audio/mpeg,audio/wav,audio/ogg,.mp3,.wav,.ogg"
+            accept={AUDIO_FILE_ACCEPT}
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0];
@@ -407,7 +409,7 @@ export function AudioUploader({
           />
           <p className="text-sm text-parchment-300">Släpp en ljudfil här, eller klicka för att välja</p>
           <p className="text-xs text-muted-foreground">
-            mp3, wav eller ogg — max {formatBytes(MAX_AUDIO_UPLOAD_BYTES)}
+            {AUDIO_FORMATS_LABEL} — max {formatBytes(MAX_AUDIO_UPLOAD_BYTES)}
           </p>
         </div>
       )}

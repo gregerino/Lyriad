@@ -19,14 +19,28 @@ export const AUDIO_CATEGORY_LABELS: Record<AudioCategory, string> = {
   oneshot: "One-shot",
 };
 
-export const ALLOWED_AUDIO_EXTENSIONS = ["mp3", "wav", "ogg"] as const;
+export const ALLOWED_AUDIO_EXTENSIONS = ["mp3", "m4a", "wav", "ogg"] as const;
 export type AllowedAudioExtension = (typeof ALLOWED_AUDIO_EXTENSIONS)[number];
 
 const EXTENSION_MIME_TYPES: Record<AllowedAudioExtension, string> = {
   mp3: "audio/mpeg",
+  m4a: "audio/mp4",
   wav: "audio/wav",
   ogg: "audio/ogg",
 };
+
+/**
+ * For a file input's `accept`. Both forms are listed because pickers differ in
+ * which they honour; audio/x-m4a is what Apple's systems call an .m4a.
+ */
+export const AUDIO_FILE_ACCEPT = [
+  ...Object.values(EXTENSION_MIME_TYPES),
+  "audio/x-m4a",
+  ...ALLOWED_AUDIO_EXTENSIONS.map((ext) => `.${ext}`),
+].join(",");
+
+/** The accepted formats as running text: "mp3, m4a, wav eller ogg". */
+export const AUDIO_FORMATS_LABEL = `${ALLOWED_AUDIO_EXTENSIONS.slice(0, -1).join(", ")} eller ${ALLOWED_AUDIO_EXTENSIONS.at(-1)}`;
 
 export function getFileExtension(filename: string): string | null {
   const match = /\.([a-zA-Z0-9]+)$/.exec(filename);
