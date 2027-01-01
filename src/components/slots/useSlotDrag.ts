@@ -7,6 +7,10 @@ export const SLOT_ATTRIBUTE = "data-music-slot";
 
 /** Movement before a press on the handle counts as a drag rather than a tap. */
 const DRAG_THRESHOLD_PX = 4;
+/** How long a finger rests on a card that also scrolls before it lifts instead. */
+const HOLD_MS = 260;
+/** A finger that has moved this far before then is scrolling. */
+const HOLD_SLOP_PX = 8;
 /** Reach around each slot, so the gaps between cards aren't dead spots. */
 const SLOT_REACH_PX = 6;
 /** Distance from the scroller's edge at which a drag starts scrolling it. */
@@ -26,6 +30,10 @@ type SlotDragOptions = {
  * the browser's own drag and drop, which gives no say over touch on an iPad —
  * and this way the card itself follows the finger.
  *
+ * A mouse, and a finger on something that gives up scrolling (`touch-action:
+ * none`), drag at once. Anywhere else on the card a finger has to rest first,
+ * or the list could no longer be scrolled by its cards.
+ *
  * The card is moved by writing its transform directly: only which slots are
  * involved is state, so the whole desk isn't re-rendered for every pixel.
  */
@@ -42,6 +50,17 @@ export function useSlotDrag(options: SlotDragOptions) {
   const cancelRef = useRef<(() => void) | null>(null);
   useEffect(() => () => cancelRef.current?.(), []);
 
+  // Keeps a lifted card's finger from scrolling the list. Listening all along,
+  // since iOS ignores a listener added once the touch has begun.
+  const draggingRef = useRef(false);
+  useEffect(() => {
+    const hold = (event: TouchEvent) => {
+      if (draggingRef.current && event.cancelable) event.preventDefault();
+    };
+    window.addEventListener("touchmove", hold, { passive: false });
+    return () => window.removeEventListener("touchmove", hold);
+  }, []);
+
   const start = useCallback((slotIndex: number, event: ReactPointerEvent<HTMLElement>) => {
     if (event.button !== 0 || !event.isPrimary) return;
     const card = event.currentTarget.closest<HTMLElement>(`[${SLOT_ATTRIBUTE}]`);
@@ -49,6 +68,8 @@ export function useSlotDrag(options: SlotDragOptions) {
     cancelRef.current?.();
 
     const pointerId = event.pointerId;
+    const mustHold =
+      event.pointerType !== "mouse" && getComputedStyle(event.currentTarget).touchAction !== "none";
     const startX = event.clientX;
     const startY = event.clientY;
     const scroller = optionsRef.current.scrollerRef.current;
@@ -58,6 +79,14 @@ export function useSlotDrag(options: SlotDragOptions) {
     let active = false;
     let target: number | null = null;
     let frame = 0;
+    const holdTimer = mustHold ? setTimeout(activate, HOLD_MS) : undefined;
+
+    function activate() {
+      active = true;
+      draggingRef.current = true;
+      setFrom(slotIndex);
+      frame = requestAnimationFrame(scrollNearEdge);
+    }
 
     function update() {
       card!.style.transform = `translate(${x - startX}px, ${y - startY + (scroller?.scrollTop ?? 0) - startScroll}px)`;
@@ -98,16 +127,22 @@ export function useSlotDrag(options: SlotDragOptions) {
       x = e.clientX;
       y = e.clientY;
       if (!active) {
-        if (Math.hypot(x - startX, y - startY) < DRAG_THRESHOLD_PX) return;
-        active = true;
-        setFrom(slotIndex);
-        frame = requestAnimationFrame(scrollNearEdge);
+        const moved = Math.hypot(x - startX, y - startY);
+        if (mustHold) {
+          if (moved > HOLD_SLOP_PX) end();
+          return;
+        }
+        if (moved < DRAG_THRESHOLD_PX) return;
+        activate();
       }
       update();
     }
 
     function end() {
+      clearTimeout(holdTimer);
       cancelAnimationFrame(frame);
+      draggingRef.current = false;
+      window.removeEventListener("contextmenu", onContextMenu);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);
@@ -121,6 +156,7 @@ export function useSlotDrag(options: SlotDragOptions) {
     function onUp(e: PointerEvent) {
       if (e.pointerId !== pointerId) return;
       const landed = target;
+      if (active) swallowClick();
       end();
       if (landed !== null && optionsRef.current.canDrop(slotIndex, landed)) {
         optionsRef.current.onDrop(slotIndex, landed);
@@ -135,6 +171,12 @@ export function useSlotDrag(options: SlotDragOptions) {
       if (e.key === "Escape") end();
     }
 
+    /** A long press is a drag here, not a request for the browser's menu. */
+    function onContextMenu(e: Event) {
+      if (mustHold) e.preventDefault();
+    }
+
+    window.addEventListener("contextmenu", onContextMenu);
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onCancel);
@@ -143,4 +185,14 @@ export function useSlotDrag(options: SlotDragOptions) {
   }, []);
 
   return { from, over, start };
+}
+
+/** The release that ends a drag is also a click on the card, which would open the track. */
+function swallowClick() {
+  const swallow = (event: Event) => {
+    event.stopPropagation();
+    event.preventDefault();
+  };
+  window.addEventListener("click", swallow, { capture: true, once: true });
+  setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 100);
 }

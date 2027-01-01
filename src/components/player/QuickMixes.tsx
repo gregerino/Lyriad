@@ -11,7 +11,7 @@ type QuickMixesProps = {
   presets: MixPreset[];
   selectedId: string | null;
   onApply: (preset: MixPreset) => void;
-  /** An empty key: save what is playing there. */
+  /** An empty key: make a mix there. */
   onSaveTo: (position: number) => void;
   canUndo: boolean;
   onUndo: () => void;
@@ -39,7 +39,7 @@ export function QuickMixes({
                 data-empty="true"
                 onClick={() => onSaveTo(position)}
                 aria-haspopup="dialog"
-                aria-label={`Spara aktuell mix på plats ${position}`}
+                aria-label={`Skapa mix på plats ${position}`}
                 style={{ "--chars": 6 } as CSSProperties}
               >
                 <span className="ly-mix-face">

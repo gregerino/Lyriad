@@ -380,55 +380,172 @@ function SeekField({
 
 /* ---- quick mix ---- */
 
-/** Names the mix on a key that is being filled outside Förbered. */
+export type MixTrack = { slotIndex: number; fileId: string; name: string; volume: number };
+/** What goes in a mix: tracks on the desk, and files that are yet to get a slot there. */
+export type MixChoice = { slots: number[]; files: string[] };
+
+/** Names the mix on a key that is being filled outside Förbered, and picks its tracks. */
 export function SaveMixSheet({
   position,
+  buses,
+  initialSlots,
+  freeSlots,
+  files,
+  collections,
+  onUploaded,
   onSave,
   onClose,
 }: {
   position: number;
+  buses: { title: string; tracks: MixTrack[] }[];
+  /** Ticked from the start: what is playing. */
+  initialSlots: number[];
+  freeSlots: number;
+  files: AudioFileWithMeta[];
+  collections: Collection[];
+  onUploaded: (file: AudioFileWithMeta) => void;
   /** Resolves to an error message, or null when it was saved. */
-  onSave: (name: string, position: number) => Promise<string | null>;
+  onSave: (name: string, position: number, choice: MixChoice) => Promise<string | null>;
   onClose: () => void;
 }) {
   const [name, setName] = useState("");
+  const [slots, setSlots] = useState(initialSlots);
+  const [added, setAdded] = useState<string[]>([]);
+  const [browsing, setBrowsing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const onDesk = buses.flatMap((bus) => bus.tracks);
+  const room = freeSlots - added.length;
+  const count = slots.length + added.length;
+
+  function toggle(slotIndex: number) {
+    setSlots((prev) =>
+      prev.includes(slotIndex) ? prev.filter((i) => i !== slotIndex) : [...prev, slotIndex]
+    );
+  }
+
+  function pick(fileId: string) {
+    setBrowsing(false);
+    // A sound that is on the desk already needs no second slot.
+    const track = onDesk.find((t) => t.fileId === fileId);
+    if (track) setSlots((prev) => [...new Set([...prev, track.slotIndex])]);
+    else setAdded((prev) => [...new Set([...prev, fileId])]);
+  }
 
   async function submit() {
     if (!name.trim() || saving) return;
     setSaving(true);
-    const message = await onSave(name.trim(), position);
+    const message = await onSave(name.trim(), position, { slots, files: added });
     if (message === null) return onClose();
     setSaving(false);
     setError(message);
   }
 
   return (
-    <Sheet title={`Ny snabbmix på plats ${position}`} onClose={onClose}>
-      <p>Sparar vilka spår som spelar just nu, med deras nivåer och bussarnas volym.</p>
+    <Sheet title={`Ny snabbmix på plats ${position}`} onClose={onClose} width={620}>
       <label className="ly-field">
         Namn
         <input
           type="text"
           value={name}
           maxLength={100}
-          autoFocus
           onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") void submit();
           }}
         />
       </label>
-      {error && <p role="alert">{error}</p>}
-      <Row
-        icon="Save"
-        tone="primary"
-        label={saving ? "Sparar…" : "Spara mix"}
-        disabled={!name.trim() || saving}
-        onClick={() => void submit()}
-      />
+      <p>Välj vilka spår som ska spela i mixen. Nivåerna tas från mixern som den står nu.</p>
+      <div className="ly-mix-tracks">
+        {buses.map(
+          (bus) =>
+            bus.tracks.length > 0 && (
+              <section key={bus.title}>
+                <h3>{bus.title}</h3>
+                {bus.tracks.map((track) => (
+                  <PickRow
+                    key={track.slotIndex}
+                    label={track.name}
+                    note={`${Math.round(track.volume * 100)} %`}
+                    picked={slots.includes(track.slotIndex)}
+                    onClick={() => toggle(track.slotIndex)}
+                  />
+                ))}
+              </section>
+            )
+        )}
+      </div>
+      {added.length > 0 && (
+        <>
+          <h3>Nya från biblioteket</h3>
+          {added.map((fileId) => (
+            <PickRow
+              key={fileId}
+              label={stripExtension(files.find((f) => f.id === fileId)?.filename ?? "Okänd fil")}
+              note="läggs i mixern"
+              picked
+              onClick={() => setAdded((prev) => prev.filter((id) => id !== fileId))}
+            />
+          ))}
+        </>
+      )}
+      {browsing ? (
+        <SoundPicker
+          category="music"
+          files={files}
+          collections={collections}
+          busy={saving}
+          onUploaded={onUploaded}
+          onPick={pick}
+        />
+      ) : (
+        <Row
+          icon="Plus"
+          label="Lägg till från biblioteket"
+          note={room > 0 ? undefined : "mixern är full"}
+          disabled={room <= 0 || saving}
+          onClick={() => setBrowsing(true)}
+        />
+      )}
+      <div className="ly-sheet-foot">
+        {error && <p role="alert">{error}</p>}
+        <Row
+          icon="Save"
+          tone="primary"
+          label={saving ? "Sparar…" : `Spara mix med ${count} spår`}
+          disabled={!name.trim() || saving}
+          onClick={() => void submit()}
+        />
+      </div>
     </Sheet>
+  );
+}
+
+/** A row that is in or out, and keeps its place either way. */
+function PickRow({
+  label,
+  note,
+  picked,
+  onClick,
+}: {
+  label: string;
+  note: string;
+  picked: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={picked}
+      className="ly-row ly-pick"
+      onClick={onClick}
+    >
+      <i aria-hidden="true">{picked && <Glyph name="Check" size={16} />}</i>
+      <span>{label}</span>
+      <small>{note}</small>
+    </button>
   );
 }
 
@@ -488,7 +605,8 @@ const padName = (slot: OneShotSlot, files: Map<string, AudioFileWithMeta>) => {
 
 const countFilled = (set: OneShotSet) => set.slots.filter((slot) => slot.audioFileId).length;
 
-export function SetsSheet({
+/** The sets to choose from, in the menu on the dock. */
+export function SetChoices({
   sets,
   activeSetId,
   creating,
@@ -508,11 +626,11 @@ export function SetsSheet({
   const groups = [...new Set(sets.map((set) => set.groupName))];
   const active = sets.find((set) => set.id === activeSetId);
   return (
-    <Sheet title="Ljudset" onClose={onClose}>
+    <>
       {sets.length === 0 && <p>Inga ljudset än. Ett set har tjugo platser och kan visas i alla scener.</p>}
       {groups.map((group) => (
         <section key={group ?? ""} className="flex flex-col gap-2">
-          {(groups.length > 1 || group) && <h3>{group ?? "Utan grupp"}</h3>}
+          <h3>{group ?? (groups.length > 1 ? "Utan grupp" : "Ljudset")}</h3>
           {sets
             .filter((set) => set.groupName === group)
             .map((set) => (
@@ -530,9 +648,26 @@ export function SetsSheet({
         </section>
       ))}
       <h3>Ändra</h3>
-      {active && <Row icon="PencilLine" label={`Redigera ${active.name}`} onClick={onEdit} />}
-      <Row icon="Plus" label="Nytt ljudset" disabled={creating} onClick={onCreate} />
-    </Sheet>
+      {active && (
+        <Row
+          icon="PencilLine"
+          label={`Redigera ${active.name}`}
+          onClick={() => {
+            onClose();
+            onEdit();
+          }}
+        />
+      )}
+      <Row
+        icon="Plus"
+        label="Nytt ljudset"
+        disabled={creating}
+        onClick={() => {
+          onClose();
+          onCreate();
+        }}
+      />
+    </>
   );
 }
 

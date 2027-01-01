@@ -264,7 +264,7 @@ body:has(.ly-lingering) .ly-player {
   transform: translateX(-50%);
 }
 
-.ly-campaign-button {
+.ly-menu-button {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -273,10 +273,12 @@ body:has(.ly-lingering) .ly-player {
   padding: 0 8px;
   border-radius: 8px;
   color: var(--ly-sand);
+}
+
+.ly-campaign-button {
   font-size: 17px;
 }
 
-.ly-campaign-button > span,
 .ly-truncate {
   min-width: 0;
   overflow: hidden;
@@ -284,16 +286,15 @@ body:has(.ly-lingering) .ly-player {
   white-space: nowrap;
 }
 
-.ly-campaign-button svg {
+.ly-menu-button svg {
   transition: rotate 150ms ease-out;
 }
 
-.ly-campaign-button[aria-expanded="true"] svg {
+.ly-menu-button[aria-expanded="true"] svg {
   rotate: 180deg;
 }
 
-.ly-campaign svg,
-.ly-set-button svg,
+.ly-menu-button svg,
 .ly-fade-button svg {
   flex: none;
   color: var(--ly-brass);
@@ -320,8 +321,22 @@ body:has(.ly-lingering) .ly-player {
   box-shadow: 0 18px 50px #090401cc;
 }
 
+/* The dock is at the foot of the screen, so this one opens upwards. */
+.ly-set-menu {
+  top: auto;
+  bottom: 100%;
+  left: 0;
+  margin-block: 0 2px;
+  translate: none;
+}
+
 .ly-menu .ly-row {
   flex: none;
+}
+
+.ly-menu p {
+  padding-top: 10px;
+  color: var(--ly-sand);
 }
 
 .ly-nav-actions {
@@ -729,6 +744,8 @@ body:has(.ly-lingering) .ly-player {
 .ly-slot[data-dragging="true"] {
   z-index: 3;
   opacity: 0.92;
+  /* Says the card has come loose, before a finger has moved it anywhere. */
+  scale: 1.03;
 }
 
 .ly-slot[data-target="true"] {
@@ -737,6 +754,8 @@ body:has(.ly-lingering) .ly-player {
 }
 
 .ly-card {
+  --light-time: var(--ly-light);
+  --light-curve: ease-out;
   position: relative;
   height: 100%;
   border: 1px solid transparent;
@@ -763,7 +782,7 @@ body:has(.ly-lingering) .ly-player {
     inset 0 1px 0 #ffedc545,
     0 1px 12px #ffa32d26;
   opacity: 0;
-  transition: opacity var(--ly-light) ease-out;
+  transition: opacity var(--light-time) var(--light-curve);
 }
 
 .ly-card::after {
@@ -774,7 +793,7 @@ body:has(.ly-lingering) .ly-player {
   border-radius: 2px;
   background: var(--ly-metal);
   opacity: 0;
-  transition: opacity var(--ly-light) ease-out;
+  transition: opacity var(--light-time) var(--light-curve);
 }
 
 .ly-card[data-playing="true"]::before,
@@ -784,6 +803,28 @@ body:has(.ly-lingering) .ly-player {
 
 .ly-card > * {
   position: absolute;
+}
+
+/* A track fading out takes its light along. Linear like the engine's
+   ramp, so the light is as far gone as the sound is. */
+.ly-card[data-dimming="true"] {
+  --light-time: var(--dim);
+  --light-curve: linear;
+}
+
+.ly-card[data-dimming="true"]
+  :is(.ly-title, .ly-more, .ly-time, .ly-line, .ly-level, .ly-percent) {
+  transition:
+    color var(--light-time) var(--light-curve),
+    background-color var(--light-time) var(--light-curve);
+}
+
+/* Dark on gold, light on brown: the symbol changes over once the gold has
+   thinned, or it would be the same shade as the button halfway. */
+.ly-card[data-dimming="true"] .ly-play > span {
+  transition:
+    color 300ms linear calc(var(--dim) * 0.65),
+    transform var(--ly-press) ease-out;
 }
 
 .ly-play {
@@ -797,6 +838,8 @@ body:has(.ly-lingering) .ly-player {
 }
 
 .ly-play > span {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -812,6 +855,20 @@ body:has(.ly-lingering) .ly-player {
   transition: transform var(--ly-press) ease-out;
 }
 
+/* The gold, faded in over the dark button the way the card's light is. */
+.ly-play > span::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: -1;
+  border: 1px solid #ffde94;
+  border-radius: inherit;
+  background: var(--ly-metal);
+  box-shadow: inset 0 1px 0 #ffedc5cc;
+  opacity: 0;
+  transition: opacity var(--light-time) var(--light-curve);
+}
+
 .ly-play:active:not(:disabled) > span {
   transform: translateY(1px);
 }
@@ -825,13 +882,11 @@ body:has(.ly-lingering) .ly-player {
 }
 
 .ly-card[data-playing="true"] .ly-play > span {
-  border-color: #ffde94;
   color: var(--ly-ink);
-  background: var(--ly-metal);
-  box-shadow:
-    inset 0 1px 0 #ffedc5cc,
-    0 0 0 1.5px #170d07,
-    0 0 0 2.5px #71482b;
+}
+
+.ly-card[data-playing="true"] .ly-play > span::before {
+  opacity: 1;
 }
 
 .ly-title {
@@ -858,6 +913,13 @@ body:has(.ly-lingering) .ly-player {
   border-radius: 8px;
 }
 
+/* Held down to be dragged, which iOS would otherwise answer with its own menu. */
+.ly-card :is(.ly-open, .ly-more) {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
 .ly-more {
   inset: 0 2px 45px auto;
   display: flex;
@@ -868,13 +930,17 @@ body:has(.ly-lingering) .ly-player {
   color: var(--ly-mute);
 }
 
+/* Doubles as a handle: dragged from here the card comes along at once. */
+.ly-player .ly-more {
+  touch-action: none;
+}
+
 .ly-card[data-playing="true"] .ly-more {
   color: var(--ly-honey);
 }
 
 .ly-grip {
   cursor: grab;
-  touch-action: none;
   color: var(--ly-brass);
 }
 
@@ -1118,16 +1184,14 @@ body:has(.ly-lingering) .ly-player {
   letter-spacing: 0.1px;
 }
 
-.ly-set-button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.ly-set {
+  z-index: 20;
   min-width: 44px;
   max-width: 200px;
-  height: 44px;
-  padding-inline: 8px;
-  border-radius: 8px;
-  color: var(--ly-sand);
+}
+
+.ly-set-button {
+  min-width: 44px;
   font-weight: 600;
 }
 
@@ -1471,8 +1535,11 @@ body:has(.ly-lingering) .ly-player {
     display: none;
   }
 
-  .ly-dock-head h2 + .ly-set-button {
+  .ly-set {
     max-width: 130px;
+  }
+
+  .ly-set-button {
     padding-left: 0;
   }
 
@@ -1642,6 +1709,54 @@ body:has(.ly-lingering) .ly-player {
   .ly-row:not(:disabled):hover {
     border-color: var(--ly-brass);
   }
+}
+
+.ly-pick > i {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid #977657;
+  border-radius: 6px;
+}
+
+.ly-pick[aria-checked="true"] {
+  border-color: #b67a37;
+  color: var(--ly-honey);
+}
+
+.ly-pick[aria-checked="true"] > i {
+  border-color: #ffde94;
+  background: var(--ly-metal);
+}
+
+.ly-pick > i svg {
+  color: var(--ly-ink);
+}
+
+/* Side by side like the desk they are picked from, while there is width. */
+.ly-mix-tracks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 8px;
+}
+
+.ly-mix-tracks section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Save stays in reach however long the list above it gets. */
+.ly-sheet-foot {
+  position: sticky;
+  bottom: -20px;
+  margin: 4px -20px -20px;
+  padding: 10px 20px 20px;
+  background: #271910;
 }
 
 .ly-row-group {

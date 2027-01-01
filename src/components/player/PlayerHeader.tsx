@@ -3,7 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
-import { Popover } from "@/components/ui/Popover";
+import { DropMenu } from "./DropMenu";
 import { Glyph } from "./Icon";
 import type { NavScene } from "./usePlayerNav";
 
@@ -45,7 +45,6 @@ export function PlayerHeader({
   onLeave,
 }: PlayerHeaderProps) {
   const tabsRef = useRef<HTMLElement>(null);
-  const campaignRef = useRef<HTMLButtonElement>(null);
 
   // Keeps the chosen scene in sight. Scrolls the row itself: scrollIntoView
   // would take the page along with it.
@@ -64,30 +63,14 @@ export function PlayerHeader({
           Lyriad
         </Link>
 
-        <Popover
+        <DropMenu
           className="ly-campaign"
-          panelClassName="ly-menu"
-          trigger={({ open, toggle }) => (
-            <button
-              ref={campaignRef}
-              type="button"
-              className="ly-campaign-button ly-link"
-              onClick={toggle}
-              aria-expanded={open}
-              aria-label={`Kampanj: ${campaignName}`}
-            >
-              <span>{campaignName}</span>
-              <Glyph name="ChevronDown" size={16} />
-            </button>
-          )}
+          buttonClassName="ly-campaign-button"
+          label={`Kampanj: ${campaignName}`}
+          text={campaignName}
         >
-          {({ close }) =>
-            campaignMenu(() => {
-              close();
-              campaignRef.current?.focus();
-            })
-          }
-        </Popover>
+          {campaignMenu}
+        </DropMenu>
 
         <div className="ly-nav-actions">
           <button

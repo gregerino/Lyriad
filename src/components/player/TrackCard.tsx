@@ -34,12 +34,14 @@ type TrackCardProps = {
   status: TrackStatus;
   /** Lit: sounding, and meant to go on. A track fading out is already let go of. */
   playing: boolean;
+  /** While it fades out: how long that takes, so its light can go with the sound. */
+  dimMs: number | null;
   /** Asked to play, and starts by itself once it has loaded. */
   queued: boolean;
   muted: boolean;
   duration: number;
   volume: number;
-  /** In Förbered the dots give way to a handle for moving the track. */
+  /** The whole card can be dragged. In Förbered a handle says so, in place of the dots. */
   movable: boolean;
   getPosition: (trackId: string) => number;
   actions: TrackActions;
@@ -53,6 +55,7 @@ export const TrackCard = memo(function TrackCard({
   name,
   status,
   playing,
+  dimMs,
   queued,
   muted,
   duration,
@@ -74,9 +77,15 @@ export const TrackCard = memo(function TrackCard({
     <article
       className="ly-card"
       data-playing={playing}
+      data-dimming={dimMs !== null}
       data-queued={queued}
       aria-label={name}
-      style={{ "--chars": name.length } as CSSProperties}
+      style={
+        {
+          "--chars": name.length,
+          "--dim": dimMs === null ? undefined : `${dimMs}ms`,
+        } as CSSProperties
+      }
     >
       <button
         type="button"
@@ -122,6 +131,7 @@ export const TrackCard = memo(function TrackCard({
         type="button"
         className="ly-open"
         onClick={() => actions.open(slotIndex)}
+        onPointerDown={(e) => actions.dragStart(slotIndex, e)}
         aria-haspopup="dialog"
         aria-label={`${name}, ${formatLength(duration)} – spola och alternativ`}
       />
@@ -145,6 +155,7 @@ export const TrackCard = memo(function TrackCard({
         <button
           type="button"
           className="ly-more"
+          onPointerDown={(e) => actions.dragStart(slotIndex, e)}
           tabIndex={-1}
           aria-hidden="true"
           onClick={() => actions.open(slotIndex)}

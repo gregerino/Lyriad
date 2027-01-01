@@ -164,6 +164,8 @@ kampanj" istället för att följa med i fallet.
 **Snabbmixar:** `scene_mix_presets` bär `position` (1–5, tangenten i spelaren)
 och `active_tracks`: vilka spår som var på, som plats → `audio_file_id`.
 Ett spår kan vara på med volym noll, så "på" går inte att läsa ur nivån.
+En ny mix skapas i spelaren genom att kryssa för spår från mixern eller välja
+filer ur biblioteket, som då först får var sin ledig musikplats.
 Mixar sparade före migration 0013 har `active_tracks = NULL` och ändrar
 bara nivåer, som de alltid gjort. När två platser byter innehåll följer
 mixarnas nivåer och aktiva spår med i samma transaktion. Mastervolymen hör

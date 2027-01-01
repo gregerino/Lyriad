@@ -9,6 +9,7 @@ import {
   type RenewUrl,
   useAudioEngine,
 } from "@/audio-engine";
+import { DropMenu } from "@/components/player/DropMenu";
 import { ElsewhereBar, type PlayingTrack } from "@/components/player/ElsewhereBar";
 import { Fader } from "@/components/player/Fader";
 import { Glyph } from "@/components/player/Icon";
@@ -26,11 +27,12 @@ import {
   SaveMixSheet,
   SceneChoices,
   ScenesSheet,
+  SetChoices,
   SetEditorSheet,
-  SetsSheet,
   SoundPicker,
   TrackSheet,
   type DraftMix,
+  type MixChoice,
 } from "@/components/player/sheets";
 import { ToolsSheet } from "@/components/player/ToolsSheet";
 import { EmptyTrack, TrackCard, type TrackStatus } from "@/components/player/TrackCard";
@@ -137,7 +139,7 @@ type Draft = {
 };
 
 type OpenSheet =
-  | { kind: "scenes" | "fade" | "sets" | "set" | "tools" | "draftMix" }
+  | { kind: "scenes" | "fade" | "set" | "tools" | "draftMix" }
   | { kind: "track" | "addTrack"; slotIndex: number }
   | { kind: "pad"; setId: string; slotIndex: number }
   | { kind: "favorite" | "saveMix"; position: number };
@@ -1175,14 +1177,15 @@ export function SceneClient({ sceneId }: SceneClientProps) {
 
   async function sendMix(
     mix: { name: string; position: number | null },
-    presetId: string | null
+    presetId: string | null,
+    desk = currentMix()
   ): Promise<{ preset: MixPreset } | { error: string }> {
     const res = await fetch(
       `/api/scenes/${sceneId}/mix-presets${presetId ? `/${presetId}` : ""}`,
       {
         method: presetId ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...mix, masterVolume, ...currentMix() }),
+        body: JSON.stringify({ ...mix, masterVolume, ...desk }),
       }
     ).catch(() => null);
     if (!res?.ok) {
@@ -1192,12 +1195,50 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     return (await res.json()) as { preset: MixPreset };
   }
 
-  /** Fills an empty key. Resolves to an error message, or null on success. */
-  async function saveNewMix(name: string, position: number): Promise<string | null> {
-    const result = await sendMix({ name, position }, null);
+  /**
+   * Fills an empty key with the chosen tracks. Files from the library get a
+   * free slot each first, since a mix can only name what is on the desk.
+   * Resolves to an error message, or null on success.
+   */
+  async function saveNewMix(
+    name: string,
+    position: number,
+    choice: MixChoice
+  ): Promise<string | null> {
+    const slots = scene?.musicSlots ?? [];
+    const desk = currentMix();
+    const sounding = Object.keys(desk.activeTracks ?? {});
+    const activeTracks: Record<string, string> = {};
+    for (const slot of slots) {
+      if (slot.audioFileId && choice.slots.includes(slot.slotIndex)) {
+        activeTracks[slot.slotIndex] = slot.audioFileId;
+      }
+    }
+
+    const slotVolumes = { ...desk.slotVolumes };
+    const free = slots.filter((slot) => !slot.audioFileId);
+    for (const audioFileId of choice.files) {
+      // There already if an earlier try got this far and then failed.
+      let slot = slots.find((s) => s.audioFileId === audioFileId);
+      if (!slot) {
+        slot = free.shift();
+        if (!slot) return "Alla platser i mixern är upptagna.";
+        const placed = await patchMusicSlot(slot.slotIndex, { audioFileId, name: null });
+        if (!placed.ok) return "Spåret kunde inte läggas i mixern. Försök igen.";
+      }
+      activeTracks[slot.slotIndex] = audioFileId;
+      slotVolumes[slot.slotIndex] = slot.volume;
+    }
+
+    const result = await sendMix({ name, position }, null, { ...desk, slotVolumes, activeTracks });
     if ("error" in result) return result.error;
     setMixPresets((prev) => [...prev, result.preset]);
-    setSelectedMixId(result.preset.id);
+    // Only the mix being heard is the chosen one. Any other waits for its key,
+    // rather than changing the music because it was saved.
+    const chosen = Object.keys(activeTracks);
+    if (chosen.length === sounding.length && chosen.every((i) => sounding.includes(i))) {
+      setSelectedMixId(result.preset.id);
+    } else notify(`${name} sparades. Tryck på mixen för att spela den.`);
     return null;
   }
 
@@ -1995,7 +2036,29 @@ export function SceneClient({ sceneId }: SceneClientProps) {
       }
       case "saveMix":
         return (
-          <SaveMixSheet position={sheet.position} onSave={saveNewMix} onClose={closeSheet} />
+          <SaveMixSheet
+            position={sheet.position}
+            buses={buses.map((bus) => ({
+              title: `Musikbuss ${bus.letter}`,
+              tracks: bus.slots.flatMap((slot) =>
+                slot.audioFileId
+                  ? {
+                      slotIndex: slot.slotIndex,
+                      fileId: slot.audioFileId,
+                      name: trackName(slot),
+                      volume: tracks[musicTrackId(slot.slotIndex)]?.volume ?? slot.volume,
+                    }
+                  : []
+              ),
+            }))}
+            initialSlots={Object.keys(currentMix().activeTracks ?? {}).map(Number)}
+            freeSlots={scene.musicSlots.filter((slot) => !slot.audioFileId).length}
+            files={audioFiles}
+            collections={collections}
+            onUploaded={addUploadedFile}
+            onSave={saveNewMix}
+            onClose={closeSheet}
+          />
         );
       case "draftMix":
         if (!draft) return null;
@@ -2014,18 +2077,6 @@ export function SceneClient({ sceneId }: SceneClientProps) {
             onRename={(name) => {
               if (draft.mix) setDraft({ ...draft, mix: { ...draft.mix, name } });
             }}
-            onClose={closeSheet}
-          />
-        );
-      case "sets":
-        return (
-          <SetsSheet
-            sets={oneShotSets}
-            activeSetId={activeSet?.id ?? null}
-            creating={creatingSet}
-            onSelect={selectSet}
-            onEdit={() => setSheet({ kind: "set" })}
-            onCreate={() => void createOneShotSet()}
             onClose={closeSheet}
           />
         );
@@ -2241,6 +2292,7 @@ export function SceneClient({ sceneId }: SceneClientProps) {
                       name={trackName(slot)}
                       status={status}
                       playing={isSounding(slotIndex)}
+                      dimMs={track?.isPlaying && track.fadingOut ? fadeDurationMs : null}
                       queued={queuedSlots.includes(slotIndex)}
                       muted={track?.muted ?? false}
                       duration={track?.duration ?? 0}
@@ -2277,16 +2329,25 @@ export function SceneClient({ sceneId }: SceneClientProps) {
       <section className="ly-dock" data-favorites={showFavorites} aria-label="One-shots">
         <div className="ly-dock-head">
           <h2 className="ly-cinzel">One-shots</h2>
-          <button
-            type="button"
-            className="ly-set-button ly-link"
-            onClick={() => setSheet({ kind: "sets" })}
-            aria-haspopup="dialog"
-            aria-label={`Ljudset: ${activeSet?.name ?? "inget"}`}
+          <DropMenu
+            className="ly-set"
+            buttonClassName="ly-set-button"
+            panelClassName="ly-set-menu"
+            label={`Ljudset: ${activeSet?.name ?? "inget"}`}
+            text={activeSet?.name ?? "Välj set"}
           >
-            <span className="ly-truncate">{activeSet?.name ?? "Välj set"}</span>
-            <Glyph name="ChevronDown" size={16} />
-          </button>
+            {(close) => (
+              <SetChoices
+                sets={oneShotSets}
+                activeSetId={activeSet?.id ?? null}
+                creating={creatingSet}
+                onSelect={selectSet}
+                onEdit={() => setSheet({ kind: "set" })}
+                onCreate={() => void createOneShotSet()}
+                onClose={close}
+              />
+            )}
+          </DropMenu>
           {pageCount > 1 && (
             <div className="ly-pager" role="group" aria-label="Sida i ljudsetet">
               <button
