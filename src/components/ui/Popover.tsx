@@ -54,17 +54,23 @@ export function Popover({
   useEffect(() => {
     if (!open) return;
 
-    function onPointerDown(event: MouseEvent) {
+    function onPointerDown(event: PointerEvent) {
       if (!containerRef.current?.contains(event.target as Node)) setOpen(false);
     }
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      // Focus inside the panel would vanish with it; the trigger takes it back.
+      if (panelRef.current?.contains(document.activeElement)) {
+        containerRef.current?.querySelector("button")?.focus();
+      }
+      setOpen(false);
     }
 
-    document.addEventListener("mousedown", onPointerDown);
+    // Not mousedown: iOS leaves that out for taps on anything not clickable.
+    document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
     return () => {
-      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);

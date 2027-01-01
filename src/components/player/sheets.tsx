@@ -109,28 +109,36 @@ export function FadeSheet({
 
 /* ---- campaign and scene ---- */
 
-export function ScenesSheet({
-  campaigns,
-  activeCampaignId,
-  onSelectCampaign,
-  scenes,
-  sceneId,
-  onOpenScene,
-  onClose,
-}: {
+type SceneChoicesProps = {
   campaigns: Campaign[];
   activeCampaignId: string | null;
   onSelectCampaign: (campaignId: string | null) => void;
+  scenesTitle: string;
+  /** Said where the scenes would have been. Without it the heading goes too. */
+  emptyText?: string;
   scenes: NavScene[];
   sceneId: string;
   onOpenScene: (path: string) => void;
   onClose: () => void;
-}) {
+};
+
+/** The campaigns and the chosen one's scenes: in the header's menu, and in the phone's sheet. */
+export function SceneChoices({
+  campaigns,
+  activeCampaignId,
+  onSelectCampaign,
+  scenesTitle,
+  emptyText,
+  scenes,
+  sceneId,
+  onOpenScene,
+  onClose,
+}: SceneChoicesProps) {
   const shown =
     activeCampaignId === null ? scenes : scenes.filter((s) => s.campaignId === activeCampaignId);
 
   return (
-    <Sheet title="Kampanj och scener" onClose={onClose}>
+    <>
       {campaigns.length > 0 && (
         <>
           <h3>Kampanj</h3>
@@ -149,8 +157,8 @@ export function ScenesSheet({
           ))}
         </>
       )}
-      <h3>Scener</h3>
-      {shown.length === 0 && <p>Inga scener i den här kampanjen än.</p>}
+      {(shown.length > 0 || emptyText) && <h3>{scenesTitle}</h3>}
+      {shown.length === 0 && emptyText && <p>{emptyText}</p>}
       {shown.map((scene) => (
         <Row
           key={scene.id}
@@ -165,6 +173,14 @@ export function ScenesSheet({
         label="Hantera scener och kampanjer"
         onClick={() => onOpenScene("/scenes")}
       />
+    </>
+  );
+}
+
+export function ScenesSheet(props: SceneChoicesProps) {
+  return (
+    <Sheet title="Kampanj och scener" onClose={props.onClose}>
+      <SceneChoices {...props} />
     </Sheet>
   );
 }

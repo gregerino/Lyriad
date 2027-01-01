@@ -24,6 +24,7 @@ import {
   PadSheet,
   padName,
   SaveMixSheet,
+  SceneChoices,
   ScenesSheet,
   SetEditorSheet,
   SetsSheet,
@@ -1702,7 +1703,7 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     key: (event: KeyboardEvent) => {
       if (!scene || sheet || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
       const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest("input[type=text], input[type=number], select, textarea, dialog")) return;
+      if (target?.closest("input[type=text], input[type=number], select, textarea, dialog, .ly-menu")) return;
       if (event.key === " ") {
         // On a button the space bar already means "press this".
         if (target?.closest("button, a")) return;
@@ -1736,6 +1737,18 @@ export function SceneClient({ sceneId }: SceneClientProps) {
         ]
       : favoriteScenes;
   const closeSheet = () => setSheet(null);
+  const openPath = (path: string) => {
+    if (mayLeave()) router.push(path);
+  };
+  const sceneChoices = {
+    campaigns: nav.campaigns,
+    activeCampaignId,
+    onSelectCampaign: (campaignId: string | null) => {
+      setActiveCampaignId(campaignId);
+      writeActiveCampaignId(campaignId);
+    },
+    sceneId,
+  };
 
   const header = (
     <PlayerHeader
@@ -1746,6 +1759,23 @@ export function SceneClient({ sceneId }: SceneClientProps) {
       preparing={preparing}
       saving={draft?.saving ?? false}
       onPrepare={scene ? () => (draft ? void saveDraft() : startDraft()) : undefined}
+      campaignMenu={(close) => (
+        <SceneChoices
+          {...sceneChoices}
+          onSelectCampaign={(campaignId) => {
+            sceneChoices.onSelectCampaign(campaignId);
+            close();
+          }}
+          scenesTitle="Fler scener"
+          // The rest are one tap away already, in the tabs right below.
+          scenes={nav.scenes.filter((s) => !tabs.some((tab) => tab.id === s.id))}
+          onOpenScene={(path) => {
+            close();
+            openPath(path);
+          }}
+          onClose={close}
+        />
+      )}
       onOpenScenes={() => setSheet({ kind: "scenes" })}
       onOpenHelp={scene ? () => setSheet({ kind: "tools" }) : undefined}
       onLeave={onLeave}
@@ -1754,17 +1784,13 @@ export function SceneClient({ sceneId }: SceneClientProps) {
 
   const scenesSheet = sheet?.kind === "scenes" && (
     <ScenesSheet
-      campaigns={nav.campaigns}
-      activeCampaignId={activeCampaignId}
-      onSelectCampaign={(campaignId) => {
-        setActiveCampaignId(campaignId);
-        writeActiveCampaignId(campaignId);
-      }}
+      {...sceneChoices}
+      scenesTitle="Scener"
+      emptyText="Inga scener i den här kampanjen än."
       scenes={nav.scenes}
-      sceneId={sceneId}
       onOpenScene={(path) => {
         closeSheet();
-        if (mayLeave()) router.push(path);
+        openPath(path);
       }}
       onClose={closeSheet}
     />

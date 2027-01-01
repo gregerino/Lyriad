@@ -2,7 +2,8 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useRef, type MouseEvent } from "react";
+import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
+import { Popover } from "@/components/ui/Popover";
 import { Glyph } from "./Icon";
 import type { NavScene } from "./usePlayerNav";
 
@@ -21,6 +22,9 @@ type PlayerHeaderProps = {
   saving: boolean;
   /** Absent while the scene is loading, when there is nothing to prepare. */
   onPrepare?: () => void;
+  /** What the campaign button drops down. */
+  campaignMenu: (close: () => void) => ReactNode;
+  /** The phone has no room for tabs or the menu, and gets a sheet with both. */
   onOpenScenes: () => void;
   onOpenHelp?: () => void;
   /** Gets to stop the click when leaving would lose a draft. */
@@ -35,11 +39,13 @@ export function PlayerHeader({
   preparing,
   saving,
   onPrepare,
+  campaignMenu,
   onOpenScenes,
   onOpenHelp,
   onLeave,
 }: PlayerHeaderProps) {
   const tabsRef = useRef<HTMLElement>(null);
+  const campaignRef = useRef<HTMLButtonElement>(null);
 
   // Keeps the chosen scene in sight. Scrolls the row itself: scrollIntoView
   // would take the page along with it.
@@ -58,16 +64,30 @@ export function PlayerHeader({
           Lyriad
         </Link>
 
-        <button
-          type="button"
-          className="ly-campaign ly-link"
-          onClick={onOpenScenes}
-          aria-haspopup="dialog"
-          aria-label={`Kampanj: ${campaignName}`}
+        <Popover
+          className="ly-campaign"
+          panelClassName="ly-menu"
+          trigger={({ open, toggle }) => (
+            <button
+              ref={campaignRef}
+              type="button"
+              className="ly-campaign-button ly-link"
+              onClick={toggle}
+              aria-expanded={open}
+              aria-label={`Kampanj: ${campaignName}`}
+            >
+              <span>{campaignName}</span>
+              <Glyph name="ChevronDown" size={16} />
+            </button>
+          )}
         >
-          <span>{campaignName}</span>
-          <Glyph name="ChevronDown" size={16} />
-        </button>
+          {({ close }) =>
+            campaignMenu(() => {
+              close();
+              campaignRef.current?.focus();
+            })
+          }
+        </Popover>
 
         <div className="ly-nav-actions">
           <button
