@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 
 /** Marks the element that is a music slot, and which one — what a drag lands on. */
 export const SLOT_ATTRIBUTE = "data-music-slot";
@@ -9,11 +9,13 @@ export const SLOT_ATTRIBUTE = "data-music-slot";
 const DRAG_THRESHOLD_PX = 4;
 /** Reach around each slot, so the gaps between cards aren't dead spots. */
 const SLOT_REACH_PX = 6;
-/** Distance from the window's edge at which a drag starts scrolling the page. */
-const SCROLL_EDGE_PX = 90;
+/** Distance from the scroller's edge at which a drag starts scrolling it. */
+const SCROLL_EDGE_PX = 48;
 const SCROLL_STEP_PX = 8;
 
 type SlotDragOptions = {
+  /** What the slots scroll in. */
+  scrollerRef: RefObject<HTMLElement | null>;
   /** Whether what is held in `from` may land on `to` right now. */
   canDrop: (from: number, to: number) => boolean;
   onDrop: (from: number, to: number) => void;
@@ -49,7 +51,8 @@ export function useSlotDrag(options: SlotDragOptions) {
     const pointerId = event.pointerId;
     const startX = event.clientX;
     const startY = event.clientY;
-    const startScroll = window.scrollY;
+    const scroller = optionsRef.current.scrollerRef.current;
+    const startScroll = scroller?.scrollTop ?? 0;
     let x = startX;
     let y = startY;
     let active = false;
@@ -57,7 +60,7 @@ export function useSlotDrag(options: SlotDragOptions) {
     let frame = 0;
 
     function update() {
-      card!.style.transform = `translate(${x - startX}px, ${y - startY + window.scrollY - startScroll}px)`;
+      card!.style.transform = `translate(${x - startX}px, ${y - startY + (scroller?.scrollTop ?? 0) - startScroll}px)`;
       let next: number | null = null;
       for (const slot of document.querySelectorAll<HTMLElement>(`[${SLOT_ATTRIBUTE}]`)) {
         if (slot === card) continue;
@@ -80,11 +83,12 @@ export function useSlotDrag(options: SlotDragOptions) {
     }
 
     function scrollNearEdge() {
-      const step =
-        y < SCROLL_EDGE_PX ? -SCROLL_STEP_PX : y > window.innerHeight - SCROLL_EDGE_PX ? SCROLL_STEP_PX : 0;
-      if (step !== 0) {
-        window.scrollBy(0, step);
-        update();
+      if (scroller) {
+        const { top, bottom } = scroller.getBoundingClientRect();
+        const before = scroller.scrollTop;
+        if (y < top + SCROLL_EDGE_PX) scroller.scrollTop -= SCROLL_STEP_PX;
+        else if (y > bottom - SCROLL_EDGE_PX) scroller.scrollTop += SCROLL_STEP_PX;
+        if (scroller.scrollTop !== before) update();
       }
       frame = requestAnimationFrame(scrollNearEdge);
     }

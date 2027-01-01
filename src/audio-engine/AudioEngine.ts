@@ -12,6 +12,10 @@ export type TrackState = {
   muted: boolean;
   /** True from the moment a fadeIn/fadeOut is asked for until its ramp lands. */
   fading: boolean;
+  /** True while the track is on its way out: still sounding, but already let go of. */
+  fadingOut: boolean;
+  /** The stream gave out and could not be brought back; the track has to be loaded again. */
+  failed: boolean;
 };
 
 export type OneShotState = {
@@ -23,6 +27,14 @@ export type OneShotState = {
   loop: boolean;
   /** How many overlapping instances of this slot are currently playing. */
   activeCount: number;
+};
+
+/** Where a mix wants one track — see AudioEngine.applyMix. */
+export type MixTrack = {
+  id: string;
+  volume: number;
+  /** Whether it plays in the mix; null leaves that as it is and sets the level only. */
+  active: boolean | null;
 };
 
 export type GroupState = {
@@ -59,6 +71,8 @@ type Track = {
   /** 0-1 multiplier owned by fadeIn/fadeOut; 1 when no fade has run. */
   fadeGain: number;
   fadeTimer: ReturnType<typeof setInterval> | null;
+  /** True while the ramp in fadeTimer is heading for silence. */
+  fadingOut: boolean;
   /**
    * Set while a fade in is holding at silence, waiting for the element to
    * actually start; calling it drops that wait.
@@ -141,6 +155,13 @@ type Listener = (state: EngineState) => void;
 
 /** Step size for music fades, driven by a timer rather than AudioParam automation. */
 const FADE_STEP_MS = 25;
+
+/**
+ * Stands in for zero while a level ramps to it. Ramps move a multiplier on the
+ * target, and nothing multiplied by zero starts out audible. At -80 dB the
+ * difference can't be heard, and the real zero goes in once the ramp lands.
+ */
+const MIN_RAMP_TARGET = 0.0001;
 
 /**
  * Amplitude of the keep-alive noise (see startKeepAlive): -80 dB, far below
@@ -545,6 +566,7 @@ export class AudioEngine {
       clearInterval(track.fadeTimer);
       track.fadeTimer = null;
     }
+    track.fadingOut = false;
     if (track.cancelPendingFade) {
       const cancel = track.cancelPendingFade;
       track.cancelPendingFade = null;
@@ -588,6 +610,8 @@ export class AudioEngine {
         volume: track.volume,
         muted: track.muted,
         fading: track.fadeTimer !== null || track.cancelPendingFade !== null,
+        fadingOut: track.fadingOut,
+        failed: track.element.error !== null,
       };
     }
     const oneShots: Record<string, OneShotState> = {};
@@ -707,7 +731,9 @@ export class AudioEngine {
     // just stops, and play does nothing until the page is reloaded.
     element.addEventListener("error", () => {
       const current = this.trackOf(element);
-      if (current) void this.recover(current);
+      if (!current) return;
+      void this.recover(current);
+      this.notify();
     });
     element.addEventListener("waiting", () => {
       const current = this.trackOf(element);
@@ -744,6 +770,7 @@ export class AudioEngine {
       volume: Math.min(1, Math.max(0, initialVolume)),
       fadeGain: 1,
       fadeTimer: null,
+      fadingOut: false,
       cancelPendingFade: null,
       objectUrl,
       sourceKey,
@@ -1044,7 +1071,7 @@ export class AudioEngine {
   }
 
   /** Volume applied to every current and future instance of this one-shot slot. */
-  setOneShotVolume(id: string, volume: number): void {
+  setOneShotVolume(id: string, volume: number, live = false): void {
     const slot = this.getOneShotSlot(id);
     const clamped = Math.min(1, Math.max(0, volume));
     slot.volume = clamped;
@@ -1053,7 +1080,7 @@ export class AudioEngine {
     } else {
       slot.playback.gainNode.gain.setValueAtTime(clamped, this.ensureContext().currentTime);
     }
-    this.notify();
+    if (!live) this.notify();
   }
 
   /**
@@ -1174,6 +1201,7 @@ export class AudioEngine {
       return;
     }
 
+    track.fadingOut = target === 0;
     const startedAt = Date.now();
     track.fadeTimer = setInterval(() => {
       const progress = Math.min(1, (Date.now() - startedAt) / duration);
@@ -1275,7 +1303,11 @@ export class AudioEngine {
 
   play(id: string): void {
     const track = this.getTrack(id);
-    if (this.isRunning(track)) return;
+    if (this.isRunning(track)) {
+      // Still sounding, but on its way out: asked for again, it stays.
+      if (track.fadingOut) this.fadeIn(id, 0);
+      return;
+    }
     this.clearFade(track);
     // An instant start always begins at full level, undoing any fade left behind.
     track.fadeGain = 1;
@@ -1349,10 +1381,12 @@ export class AudioEngine {
     const target = options.targetVolume ?? track.volume;
     const curve = options.curve ?? "linear";
 
+    // From the level being heard, whatever mix of volume and fade it came from.
+    const level = track.volume * track.fadeGain;
     this.clearFade(track);
-    track.volume = target;
 
     if (!this.isRunning(track)) {
+      track.volume = target;
       track.fadeGain = 0;
       this.applyTrackVolume(track);
       // Held at silence until playback really begins. Ramping from here instead
@@ -1364,8 +1398,99 @@ export class AudioEngine {
       return;
     }
 
-    this.rampFade(track, 1, durationMs, curve);
+    this.glideTo(track, level, target, 1, durationMs, curve);
     this.notify();
+  }
+
+  /**
+   * Takes a running track from `level` — as heard, before bus and master — to
+   * `volume`, or to silence under that volume when `gain` is 0. The slider's
+   * value changes at once; only the sound takes its time.
+   */
+  private glideTo(
+    track: Track,
+    level: number,
+    volume: number,
+    gain: 0 | 1,
+    durationMs: number,
+    curve: FadeCurve,
+    onDone?: () => void,
+  ): void {
+    track.volume = Math.max(MIN_RAMP_TARGET, volume);
+    track.fadeGain = level / track.volume;
+    this.rampFade(track, gain, durationMs, curve, () => {
+      track.volume = volume;
+      this.applyTrackVolume(track);
+      onDone?.();
+    });
+  }
+
+  /**
+   * Moves the whole desk to a saved mix in one go. A track that plays both
+   * before and after carries straight on, and every level starts from what is
+   * heard right now — so a mix chosen while the last one is still fading in
+   * turns from there instead of jumping. Tracks that leave are paused, not
+   * rewound: coming back to a mix picks them up where they were.
+   *
+   * Bus faders move too, and are folded into the same ramps, or every track on
+   * the bus would step. Master is left alone; that is the room's volume.
+   */
+  applyMix(
+    mix: { groupVolumes: Record<string, number>; tracks: MixTrack[] },
+    durationMs: number,
+  ): void {
+    const entries = mix.tracks.flatMap((entry) => {
+      const track = this.tracks.get(entry.id);
+      if (!track) return [];
+      const bus = this.groups.get(track.groupId)?.volume ?? 1;
+      return [{ entry, track, heard: track.volume * track.fadeGain * bus }];
+    });
+    for (const [groupId, volume] of Object.entries(mix.groupVolumes)) {
+      if (groupId === ONESHOT_GROUP_ID) continue;
+      this.ensureGroup(groupId).volume = Math.min(1, Math.max(0, volume));
+    }
+
+    for (const { entry, track, heard } of entries) {
+      const volume = Math.min(1, Math.max(0, entry.volume));
+      const running = this.isRunning(track);
+      // Asked to play but not sounding yet; it has no level to ramp from.
+      const starting = track.cancelPendingFade !== null;
+      const active = entry.active ?? (running && !track.fadingOut);
+      const bus = this.groups.get(track.groupId)?.volume ?? 1;
+      const level = heard / Math.max(MIN_RAMP_TARGET, bus);
+
+      if (active && running && !starting) {
+        if (track.fadeTimer === null && Math.abs(level - volume) < 0.001) {
+          track.volume = volume;
+          this.applyTrackVolume(track);
+        } else {
+          this.glideTo(track, level, volume, 1, durationMs, "linear");
+        }
+      } else if (active) {
+        this.clearFade(track);
+        track.volume = volume;
+        track.fadeGain = durationMs > 0 ? 0 : 1;
+        this.applyTrackVolume(track);
+        this.startElement(
+          track,
+          durationMs > 0 ? () => this.rampFade(track, 1, durationMs, "linear") : undefined,
+        );
+      } else if (running) {
+        this.glideTo(track, level, volume, 0, durationMs, "linear", () => {
+          const id = this.idOf(track);
+          if (id !== null) this.pause(id);
+        });
+      } else {
+        track.volume = volume;
+      }
+    }
+    this.notify();
+  }
+
+  /** Silence, now: every track back to its start and every pad off, loops included. */
+  stopAll(): void {
+    for (const id of [...this.tracks.keys()]) this.stop(id);
+    for (const id of [...this.oneShots.keys()]) this.stopOneShot(id);
   }
 
   /**
@@ -1410,14 +1535,19 @@ export class AudioEngine {
     this.fadeIn(toId, durationMs, { curve: options.curve, targetVolume: options.targetVolume });
   }
 
-  setVolume(id: string, volume: number): void {
+  /**
+   * The four faders below take `live` for a drag in progress: the sound follows
+   * the finger, but nobody is told, so the desk isn't redrawn for every pixel.
+   * The value the drag ends on is then set without it.
+   */
+  setVolume(id: string, volume: number, live = false): void {
     const track = this.getTrack(id);
     this.clearFade(track);
     track.volume = Math.min(1, Math.max(0, volume));
     // Dragging the fader mid-fade is a deliberate override of that fade.
     track.fadeGain = 1;
     this.applyTrackVolume(track);
-    this.notify();
+    if (!live) this.notify();
   }
 
   setLoop(id: string, loop: boolean): void {
@@ -1435,7 +1565,7 @@ export class AudioEngine {
   }
 
   /** Scene-wide volume multiplier applied on top of every track's own level. */
-  setMasterVolume(volume: number): void {
+  setMasterVolume(volume: number, live = false): void {
     const clamped = Math.min(1, Math.max(0, volume));
     this.masterVolume = clamped;
     // Decoded one-shots are still a Web Audio graph, so master lives in two places.
@@ -1448,11 +1578,11 @@ export class AudioEngine {
     // ...and in a third for a streamed pad, which no more passes through the
     // master node than a music track does.
     for (const slot of this.oneShots.values()) this.applyOneShotVolume(slot);
-    this.notify();
+    if (!live) this.notify();
   }
 
   /** Bus volume for a group of tracks (e.g. one mixer column). */
-  setGroupVolume(groupId: string, volume: number): void {
+  setGroupVolume(groupId: string, volume: number, live = false): void {
     const clamped = Math.min(1, Math.max(0, volume));
     const group = this.ensureGroup(groupId);
     group.volume = clamped;
@@ -1467,7 +1597,7 @@ export class AudioEngine {
     if (groupId === ONESHOT_GROUP_ID) {
       for (const slot of this.oneShots.values()) this.applyOneShotVolume(slot);
     }
-    this.notify();
+    if (!live) this.notify();
   }
 
   /** The `sourceKey` a track was loaded with, or null if there is no such track. */

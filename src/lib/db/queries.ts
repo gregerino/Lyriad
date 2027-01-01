@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, count, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { alias, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { db } from "./index";
 import {
   audioFileCollections,
   audioFiles,
   campaigns,
   collections,
+  oneshotFavorites,
   oneshotSets,
   oneshotSlots,
   sceneMixPresets,
@@ -20,6 +21,7 @@ import type {
   Collection,
   MixPreset,
   MusicSlot,
+  OneShotFavorite,
   OneShotSet,
   OneShotSlot,
   Scene,
@@ -81,6 +83,8 @@ function toMixPreset(row: typeof sceneMixPresets.$inferSelect): MixPreset {
     masterVolume: row.masterVolume,
     groupVolumes: row.groupVolumes,
     slotVolumes: row.slotVolumes,
+    activeTracks: row.activeTracks,
+    position: row.position,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -287,9 +291,13 @@ export async function updateMusicSlot(
  */
 export async function swapMusicSlots(sceneId: string, a: number, b: number): Promise<void> {
   const source = alias(sceneMusicSlots, "source");
-  const volumes = sceneMixPresets.slotVolumes;
   const keyA = sql`${String(a)}::text`;
   const keyB = sql`${String(b)}::text`;
+  // A slot that was empty when the mix was saved has no key at all, and the slot
+  // it trades with must end up without one too — hence the strip. A null column
+  // comes out of it still null.
+  const tradeKeys = (column: AnyPgColumn) =>
+    sql`(${column} - ${keyA} - ${keyB}) || jsonb_strip_nulls(jsonb_build_object(${keyA}, ${column} -> ${keyB}, ${keyB}, ${column} -> ${keyA}))`;
   await db.batch([
     db
       .update(sceneMusicSlots)
@@ -310,12 +318,11 @@ export async function swapMusicSlots(sceneId: string, a: number, b: number): Pro
           )
         )
       ),
-    // A slot that was empty when the mix was saved has no key at all, and the
-    // slot it trades with must end up without one too — hence the strip.
     db
       .update(sceneMixPresets)
       .set({
-        slotVolumes: sql`(${volumes} - ${keyA} - ${keyB}) || jsonb_strip_nulls(jsonb_build_object(${keyA}, ${volumes} -> ${keyB}, ${keyB}, ${volumes} -> ${keyA}))`,
+        slotVolumes: tradeKeys(sceneMixPresets.slotVolumes),
+        activeTracks: tradeKeys(sceneMixPresets.activeTracks),
       })
       .where(eq(sceneMixPresets.sceneId, sceneId)),
   ]);
@@ -638,14 +645,18 @@ export async function listMixPresets(sceneId: string): Promise<MixPreset[]> {
   return rows.map(toMixPreset);
 }
 
+export type MixPresetInput = {
+  name: string;
+  masterVolume: number;
+  groupVolumes: Record<string, number>;
+  slotVolumes: Record<string, number>;
+  activeTracks: Record<string, string> | null;
+  position: number | null;
+};
+
 export async function createMixPreset(
   sceneId: string,
-  input: {
-    name: string;
-    masterVolume: number;
-    groupVolumes: Record<string, number>;
-    slotVolumes: Record<string, number>;
-  }
+  input: MixPresetInput
 ): Promise<MixPreset> {
   const [row] = await db
     .insert(sceneMixPresets)
@@ -654,10 +665,37 @@ export async function createMixPreset(
   return toMixPreset(row);
 }
 
+export async function updateMixPreset(
+  sceneId: string,
+  id: string,
+  patch: Partial<MixPresetInput>
+): Promise<MixPreset | null> {
+  const [row] = await db
+    .update(sceneMixPresets)
+    .set(patch)
+    .where(and(eq(sceneMixPresets.sceneId, sceneId), eq(sceneMixPresets.id, id)))
+    .returning();
+  return row ? toMixPreset(row) : null;
+}
+
 export async function deleteMixPreset(sceneId: string, id: string): Promise<boolean> {
   const [row] = await db
     .delete(sceneMixPresets)
     .where(and(eq(sceneMixPresets.sceneId, sceneId), eq(sceneMixPresets.id, id)))
     .returning({ id: sceneMixPresets.id });
   return !!row;
+}
+
+export async function listOneShotFavorites(): Promise<OneShotFavorite[]> {
+  return db.select().from(oneshotFavorites).orderBy(asc(oneshotFavorites.position));
+}
+
+/** Replaces all six at once: they are arranged together, and a swap touches two. */
+export async function setOneShotFavorites(favorites: OneShotFavorite[]): Promise<void> {
+  const clear = db.delete(oneshotFavorites);
+  if (favorites.length === 0) {
+    await clear;
+    return;
+  }
+  await db.batch([clear, db.insert(oneshotFavorites).values(favorites)]);
 }

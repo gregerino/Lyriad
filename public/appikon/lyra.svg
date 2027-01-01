@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+<title>Lyriad</title>
+<defs>
+<g id="arm">
+<path fill="#c68e27" d="M29 14C30 31 43 29 42 39C40 52 19 63 25 84C31 110 59 102 64 118V102C55 96 39 90 38 73C36 53 53 45 50 30C47 19 36 21 29 14Z"/>
+<path fill="#ffcc47" d="M29 14C34 22 47 26 46 36C45 47 24 59 24 76C24 90 38 97 49 101C57 104 62 108 64 118V103C58 97 50 100 40 92C28 82 30 68 39 55C45 46 53 38 50 29C47 19 37 21 29 14Z"/>
+</g></defs>
+<use href="#arm"/><use href="#arm" transform="translate(128 0) scale(-1 1)"/>
+<path fill="#ffcc47" d="M64 11Q65 19 72 20Q65 21 64 29Q63 21 56 20Q63 19 64 11ZM47 37H81V40H74V88H71V40H65.5V105H62.5V40H57V88H54V40H47Z"/>
+</svg>

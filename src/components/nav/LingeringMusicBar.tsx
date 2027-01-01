@@ -22,8 +22,8 @@ export function LingeringMusicBar() {
   if (!lingering) return null;
 
   return (
-    <div className="border-b border-border bg-surface-elevated/60">
-      <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-2 text-sm sm:px-6">
+    <div className="ly-lingering border-b border-border bg-surface-elevated">
+      <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 text-sm sm:px-6">
         <SpeakerOnIcon className="h-4 w-4 flex-none text-ember-400" />
         <span className="min-w-0 flex-1 truncate text-parchment-300">
           Fortsätter från <span className="text-parchment-100">{lingering.sceneName}</span>
@@ -31,7 +31,7 @@ export function LingeringMusicBar() {
         <button
           type="button"
           onClick={() => fadeOutLingeringScene(fadeDurationMs ?? 0)}
-          className="focus-ring flex-none rounded-md px-2.5 py-1 text-ember-400 transition hover:bg-surface-elevated hover:text-ember-300"
+          className="focus-ring min-h-11 flex-none rounded-md px-2.5 text-ember-400 transition hover:bg-surface-elevated hover:text-ember-300"
         >
           Tona ut
         </button>

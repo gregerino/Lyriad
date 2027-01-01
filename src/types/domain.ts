@@ -67,7 +67,21 @@ export type MixPreset = {
   masterVolume: number;
   groupVolumes: Record<string, number>;
   slotVolumes: Record<string, number>;
+  /**
+   * Slot index → the audio file playing there in this mix. Null for a mix saved
+   * before this was recorded; applying one changes levels and nothing else.
+   */
+  activeTracks: Record<string, string> | null;
+  /** 1-5 on the desk's quick-mix keys, or null for a mix kept off them. */
+  position: number | null;
   createdAt: string;
+};
+
+/** One of the six personal pads, pointing at a slot in any set. */
+export type OneShotFavorite = {
+  position: number; // 1-6
+  setId: string;
+  slotIndex: number;
 };
 
 /** A campaign the scenes are grouped under — "Curse of Strahd", "Phandelver". */

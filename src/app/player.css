@@ -1,0 +1,1706 @@
+/*
+ * The scene player. Light falls from the upper left: the page is darkest, cards
+ * sit one level up and keys one above that, each with a lit top edge, a dark
+ * bottom edge and a short shadow. Only what is playing glows.
+ *
+ * Plain classes rather than utilities, because the layout is one fixed-height
+ * desk whose bands all change size together — see the variables below.
+ */
+
+:root {
+  --ly-text: #fff0d6;
+  --ly-sand: #e1c7a2;
+  --ly-mute: #c5a783;
+  --ly-brass: #ecbf72;
+  --ly-active: #ffd986;
+  --ly-honey: #ffd78c;
+  --ly-ink: #20130c;
+  --ly-rule: #64452d;
+  --ly-edge: linear-gradient(#987044, #51341d, #241509);
+  --ly-lit-edge: linear-gradient(#ffdb86, #ba752b, #89511b);
+  --ly-metal: linear-gradient(170deg, #fff0bb, #f6c371 33%, #e4a449 67%, #d39342);
+  --ly-deck: linear-gradient(172deg, #513620, #382415, #28190f);
+  --ly-surface: linear-gradient(164deg, #3f2d20, #302116, #271910);
+  --ly-muted: linear-gradient(171deg, #473122, #322216, #28190f);
+  --ly-button: linear-gradient(170deg, #58402b, #402a1b, #2d1c12);
+  --ly-key: linear-gradient(167deg, #604128, #49301c, #362211);
+  --ly-shadow: inset 0 1px 0 #ffedc525, 0 2px 0 #09040186, 0 4px 8px #09040140;
+  --ly-press: 75ms;
+  --ly-light: 160ms;
+  --ly-scene: 240ms;
+
+  /* Widths: gutter and the gap between the two buses. */
+  --ly-gutter: clamp(20px, 2.7vw, 38px);
+  --ly-gap: clamp(16px, 2.1vw, 30px);
+
+  /* Heights of the desk's bands, for a middling window. */
+  --ly-nav: 56px;
+  --ly-tabs: 44px;
+  --ly-master: 68px;
+  --ly-mixes: 54px;
+  --ly-bus: 54px;
+  --ly-dock-head: 49px;
+  --ly-dock-key: 58px;
+  --ly-dock-sub: 40px;
+  --ly-dock-foot: 11px;
+  --ly-row-gap: 6px;
+  --ly-logo: 38px;
+}
+
+/* A standing iPad mini, and anything taller. */
+@media (min-height: 1060px) {
+  :root {
+    --ly-nav: 66px;
+    --ly-tabs: 50px;
+    --ly-master: 84px;
+    --ly-mixes: 68px;
+    --ly-bus: 62px;
+    --ly-dock-head: 58px;
+    --ly-dock-key: 78px;
+    --ly-dock-sub: 47px;
+    --ly-dock-foot: 17px;
+    --ly-logo: 44px;
+  }
+}
+
+@media (min-height: 1104px) {
+  :root {
+    --ly-row-gap: 10px;
+  }
+}
+
+@media (max-height: 914.98px) {
+  :root {
+    --ly-nav: 50px;
+    --ly-master: 56px;
+    --ly-mixes: 50px;
+    --ly-bus: 48px;
+    --ly-dock-key: 84px;
+    --ly-dock-foot: 10px;
+  }
+}
+
+@media (max-height: 809.98px) {
+  :root {
+    --ly-dock-key: 60px;
+  }
+}
+
+@media (max-width: 760px) {
+  :root {
+    --ly-gutter: 20px;
+    --ly-gap: 16px;
+  }
+}
+
+@media (max-width: 659.98px) {
+  :root {
+    --ly-gutter: 10px;
+    --ly-gap: 0px;
+    --ly-dock-key: 84px;
+    --ly-dock-foot: 10px;
+  }
+}
+
+/* ---- stage: what stays put while scenes come and go ---- */
+
+.ly-stage {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  color: var(--ly-text);
+  background:
+    radial-gradient(ellipse at 50% 20%, #bd6e2b30, transparent 58%),
+    linear-gradient(#25170e, #160d09, #0f0906, #1c100b);
+}
+
+/* The grain: one still layer over everything, out of reach of the pointer. */
+.ly-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: url("/material/texture.png") 0 0 / 154px 154px;
+  opacity: 0.029;
+  pointer-events: none;
+}
+
+.ly-backdrop {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: -1;
+  height: calc(var(--ly-nav) + var(--ly-tabs) + env(safe-area-inset-top));
+  overflow: hidden;
+  background: #24150c;
+  border-bottom: 1px solid #895b31cc;
+}
+
+.ly-backdrop-art {
+  position: absolute;
+  inset: 0;
+  background-position: center 42%;
+  background-size: cover;
+  opacity: 0;
+  transition: opacity var(--ly-scene) ease-out;
+}
+
+.ly-backdrop-art[data-shown="true"] {
+  opacity: 0.52;
+}
+
+.ly-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(#1b100b7a, #1b100b66 46%, #1b100bf0);
+}
+
+/* ---- the desk ---- */
+
+.ly-player {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  /* Below this the page scrolls instead of squeezing the cards away. */
+  min-height: 560px;
+  padding-top: env(safe-area-inset-top);
+  font-size: 16px;
+  line-height: 1.25;
+}
+
+/* The "fortsätter från" bar sits above the desk and takes its height from it. */
+body:has(.ly-lingering) .ly-player {
+  height: calc(100dvh - 45px);
+}
+
+.ly-player button,
+.ly-sheet button {
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ly-player button:disabled,
+.ly-sheet button:disabled {
+  cursor: not-allowed;
+}
+
+.ly-player :is(button, a):focus-visible,
+.ly-sheet :is(button, a, select, input):focus-visible {
+  outline: 2px solid var(--ly-honey);
+  outline-offset: 2px;
+}
+
+.ly-cinzel {
+  font-family: var(--font-cinzel), Georgia, serif;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--ly-honey);
+}
+
+.ly-icon-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  height: 44px;
+  border-radius: 8px;
+  color: var(--ly-sand);
+}
+
+.ly-icon-button:disabled {
+  color: #977657;
+}
+
+@media (hover: hover) {
+  .ly-icon-button:not(:disabled):hover,
+  .ly-link:hover {
+    color: var(--ly-active);
+  }
+}
+
+/* ---- header ---- */
+
+.ly-header {
+  flex: none;
+  padding-inline: max(var(--ly-gutter), env(safe-area-inset-left))
+    max(var(--ly-gutter), env(safe-area-inset-right));
+}
+
+.ly-nav {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: var(--ly-nav);
+}
+
+.ly-brand {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin-left: -4px;
+  border-radius: 8px;
+  font-size: 23px;
+  letter-spacing: 1px;
+}
+
+.ly-brand img {
+  width: var(--ly-logo);
+  height: var(--ly-logo);
+  margin-right: 8px;
+  border-radius: 22%;
+}
+
+.ly-campaign {
+  position: absolute;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 34%;
+  height: 44px;
+  padding: 0 8px;
+  transform: translateX(-50%);
+  border-radius: 8px;
+  color: var(--ly-sand);
+  font-size: 17px;
+}
+
+.ly-campaign > span,
+.ly-truncate {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ly-campaign svg,
+.ly-set-button svg,
+.ly-fade-button svg {
+  flex: none;
+  color: var(--ly-brass);
+}
+
+.ly-nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: -4px;
+}
+
+.ly-prepare {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 44px;
+  padding: 0 6px;
+  border-radius: 8px;
+  color: var(--ly-sand);
+  font-weight: 600;
+}
+
+.ly-prepare svg {
+  color: var(--ly-brass);
+}
+
+.ly-prepare[data-save="true"] {
+  color: var(--ly-active);
+}
+
+.ly-tabs {
+  display: flex;
+  height: var(--ly-tabs);
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+
+.ly-tab {
+  position: relative;
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: center;
+  /* Four to a row, like the reference; more than that and the row scrolls. */
+  min-width: max(25%, 44px);
+  max-width: 70%;
+  padding: 0 14px;
+  color: var(--ly-sand);
+  font-size: 17px;
+  white-space: nowrap;
+}
+
+.ly-tabs[data-many="true"] .ly-tab {
+  min-width: 120px;
+}
+
+.ly-tab[aria-current="page"] {
+  color: var(--ly-honey);
+  background: radial-gradient(closest-side, #ffa32d4a, transparent);
+}
+
+.ly-tab[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 5px 0;
+  height: 2px;
+  background: var(--ly-brass);
+}
+
+.ly-player .ly-tab:focus-visible {
+  outline-offset: -4px;
+}
+
+.ly-phone-scene {
+  display: none;
+}
+
+/* ---- transport ---- */
+
+.ly-band {
+  flex: none;
+  margin-inline: max(var(--ly-gutter), env(safe-area-inset-left))
+    max(var(--ly-gutter), env(safe-area-inset-right));
+}
+
+.ly-transport {
+  display: flex;
+  align-items: center;
+  height: calc(var(--ly-master) - 6px);
+  max-height: 68px;
+  margin-block: max(3px, calc((var(--ly-master) - 68px) / 2));
+  padding-right: 4px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background:
+    var(--ly-deck) padding-box,
+    var(--ly-edge) border-box;
+  box-shadow: var(--ly-shadow);
+}
+
+.ly-go {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  min-width: 148px;
+  height: 100%;
+  min-height: 46px;
+  padding-left: 12px;
+  border-radius: 10px;
+  font-size: 17px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.ly-go-disc {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  border: 1px solid #ffda91;
+  border-radius: 50%;
+  color: var(--ly-ink);
+  background: var(--ly-metal);
+  box-shadow:
+    inset 0 1px 0 #fff7dec7,
+    0 1px 0 3px #211309,
+    0 1px 0 4px #865832,
+    0 0 20px 4px #ffa32d33;
+  transition: transform var(--ly-press) ease-out;
+}
+
+.ly-go:active:not(:disabled) .ly-go-disc {
+  transform: translateY(1px);
+}
+
+.ly-transport > .ly-divider:first-of-type {
+  margin-left: 6px;
+}
+
+.ly-go:disabled {
+  color: var(--ly-mute);
+}
+
+.ly-go:disabled .ly-go-disc {
+  filter: saturate(0.5) brightness(0.7);
+}
+
+.ly-divider {
+  flex: none;
+  width: 1px;
+  height: 30px;
+  background: var(--ly-rule);
+}
+
+.ly-volume-icon {
+  flex: none;
+  color: var(--ly-sand);
+}
+
+.ly-master-fader {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  padding-inline: 12px 16px;
+  gap: 11px;
+  --knob: 16px;
+}
+
+.ly-master-fader .ly-volume-icon {
+  color: var(--ly-brass);
+}
+
+.ly-percent {
+  flex: none;
+  color: var(--ly-sand);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ly-master-fader .ly-percent {
+  width: 43px;
+  color: var(--ly-honey);
+  font-weight: 600;
+}
+
+.ly-fade-button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 44px;
+  padding-inline: 22px 10px;
+  border-radius: 8px;
+  color: var(--ly-sand);
+}
+
+.ly-fade-button b {
+  margin-inline: 18px;
+  color: var(--ly-honey);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+/* ---- quick mixes ---- */
+
+.ly-mixes {
+  display: flex;
+  align-items: center;
+  height: var(--ly-mixes);
+}
+
+.ly-mix-keys {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+  padding-inline: 2px 6px;
+}
+
+.ly-mix {
+  position: relative;
+  container-type: inline-size;
+  height: min(46px, calc(var(--ly-mixes) - 5px));
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--ly-sand);
+  background:
+    var(--ly-muted) padding-box,
+    var(--ly-edge) border-box;
+  box-shadow: var(--ly-shadow);
+  font-weight: 600;
+  transition: transform var(--ly-press) ease-out;
+}
+
+.ly-mix:active {
+  transform: translateY(1px);
+}
+
+.ly-mix[aria-pressed="true"] {
+  color: var(--ly-honey);
+  border-color: #b67a37;
+  background:
+    radial-gradient(closest-side, #ffa32d4a, transparent),
+    linear-gradient(#1b1009, #28180e, #382415);
+  box-shadow: none;
+}
+
+.ly-mix[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 32% 1px;
+  height: 2px;
+  background: var(--ly-active);
+}
+
+.ly-mix[data-empty="true"] {
+  border: 1px dashed #705033;
+  color: var(--ly-mute);
+  background: #22160f;
+  box-shadow: none;
+}
+
+.ly-mix-face {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding-inline: 8px;
+}
+
+.ly-mix-face svg {
+  flex: none;
+  margin-left: clamp(0px, 18cqi - 20px, 32px);
+}
+
+.ly-mix-face span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  /* As large as the name allows; only a really long one is cut short. */
+  font-size: clamp(11.5px, calc((100cqi - 46px) / (var(--chars) * 0.5)), 16px);
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- prepare bar: takes the quick mixes' place ---- */
+
+.ly-prepare-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: var(--ly-mixes);
+}
+
+.ly-prepare-bar button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 44px;
+  height: 44px;
+  padding-inline: 6px;
+  border-radius: 8px;
+  color: var(--ly-sand);
+  font-weight: 600;
+}
+
+.ly-prepare-bar button:first-child {
+  min-width: 0;
+  color: var(--ly-brass);
+}
+
+.ly-prepare-bar p {
+  color: var(--ly-sand);
+}
+
+/* ---- buses and tracks ---- */
+
+.ly-buses,
+.ly-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--ly-gap);
+}
+
+.ly-buses {
+  height: var(--ly-bus);
+}
+
+.ly-bus {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-left: 2px;
+}
+
+.ly-bus h3 {
+  flex: none;
+  width: 142px;
+  font-size: 15px;
+  letter-spacing: 0.15px;
+  white-space: nowrap;
+}
+
+.ly-bus .lyriad-slider {
+  flex: 1;
+  margin-inline: 12px 8px;
+}
+
+.ly-loop {
+  position: relative;
+  color: var(--ly-mute);
+}
+
+.ly-loop[aria-pressed="true"] {
+  color: var(--ly-active);
+}
+
+.ly-loop[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  bottom: 5px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.ly-bus-tabs {
+  display: none;
+}
+
+/* One scroller for both buses, so a track can be dragged from one to the other. */
+.ly-tracks {
+  container: tracks / size;
+  position: relative;
+  flex: 1;
+  min-height: 96px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding-inline: max(var(--ly-gutter), env(safe-area-inset-left))
+    max(var(--ly-gutter), env(safe-area-inset-right));
+  scrollbar-width: none;
+}
+
+.ly-columns {
+  /* Five to a column when they fit. 84px is the least that holds a play key and
+     a fader without their touch areas meeting. */
+  grid-auto-rows: max(84px, calc((100cqh - 5px) / 5 - var(--ly-row-gap)));
+  grid-auto-flow: column;
+  row-gap: var(--ly-row-gap);
+  padding-bottom: var(--ly-row-gap);
+}
+
+.ly-slot {
+  container: slot / inline-size;
+  position: relative;
+  min-width: 0;
+  border-radius: 10px;
+}
+
+.ly-slot[data-dragging="true"] {
+  z-index: 3;
+  opacity: 0.92;
+}
+
+.ly-slot[data-target="true"] {
+  outline: 2px solid var(--ly-active);
+  outline-offset: 1px;
+}
+
+.ly-card {
+  position: relative;
+  height: 100%;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background:
+    var(--ly-surface) padding-box,
+    var(--ly-edge) border-box;
+  box-shadow: var(--ly-shadow);
+}
+
+/* The lit face lies ready underneath and is faded in, which costs the browser
+   one opacity change rather than a repaint of every gradient. */
+.ly-card::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background:
+    radial-gradient(70px 60px at 36px 50%, #ffa32d4a, transparent) padding-box,
+    linear-gradient(154deg, #71431e, #4c2b14, #352112) padding-box,
+    var(--ly-lit-edge) border-box;
+  box-shadow:
+    inset 0 1px 0 #ffedc545,
+    0 1px 12px #ffa32d26;
+  opacity: 0;
+  transition: opacity var(--ly-light) ease-out;
+}
+
+.ly-card::after {
+  content: "";
+  position: absolute;
+  inset: 11px auto 11px 1px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--ly-metal);
+  opacity: 0;
+  transition: opacity var(--ly-light) ease-out;
+}
+
+.ly-card[data-playing="true"]::before,
+.ly-card[data-playing="true"]::after {
+  opacity: 1;
+}
+
+.ly-card > * {
+  position: absolute;
+}
+
+.ly-play {
+  inset: 0 auto 0 4px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 62px;
+  color: var(--ly-sand);
+}
+
+.ly-play > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid #755030;
+  border-radius: 9px;
+  background: var(--ly-button);
+  box-shadow:
+    inset 0 1px 0 #ffedc540,
+    0 0 0 1.5px #170d07,
+    0 0 0 2.5px #71482b;
+  transition: transform var(--ly-press) ease-out;
+}
+
+.ly-play:active:not(:disabled) > span {
+  transform: translateY(1px);
+}
+
+.ly-play:disabled > span {
+  opacity: 0.55;
+}
+
+.ly-card[data-queued="true"] .ly-play {
+  color: var(--ly-brass);
+}
+
+.ly-card[data-playing="true"] .ly-play > span {
+  border-color: #ffde94;
+  color: var(--ly-ink);
+  background: var(--ly-metal);
+  box-shadow:
+    inset 0 1px 0 #ffedc5cc,
+    0 0 0 1.5px #170d07,
+    0 0 0 2.5px #71482b;
+}
+
+.ly-title {
+  inset: 9.5px 48px auto 68px;
+  overflow: hidden;
+  color: var(--ly-text);
+  /* Stepped down for a long name before any of it is cut. */
+  font-size: clamp(14px, calc((100cqi - 109px) / (var(--chars) * 0.489)), 18px);
+  font-weight: 600;
+  line-height: 30px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.ly-card[data-playing="true"] .ly-title {
+  color: #ffe3a3;
+}
+
+/* Name, time and timeline are one target: it opens the track, where it can be
+   wound. That keeps the thin line from being mistaken for the volume. */
+.ly-open {
+  inset: 0 48px 45px 66px;
+  border-radius: 8px;
+}
+
+.ly-more {
+  inset: 0 2px 45px auto;
+  display: flex;
+  justify-content: center;
+  width: 46px;
+  padding-top: 15px;
+  border-radius: 8px;
+  color: var(--ly-mute);
+}
+
+.ly-card[data-playing="true"] .ly-more {
+  color: var(--ly-honey);
+}
+
+.ly-grip {
+  cursor: grab;
+  touch-action: none;
+  color: var(--ly-brass);
+}
+
+.ly-time {
+  left: 68px;
+  top: calc(50% - 8px);
+  color: var(--ly-mute);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.ly-card[data-playing="true"] .ly-time {
+  color: var(--ly-honey);
+}
+
+.ly-time[data-tone="error"] {
+  color: #ffb9a8;
+}
+
+.ly-line {
+  left: 196px;
+  right: 16px;
+  top: calc(50% + 1px);
+  height: 2px;
+  background: #624328;
+  pointer-events: none;
+}
+
+.ly-card[data-playing="true"] .ly-line {
+  background: #89613b;
+}
+
+.ly-line > span {
+  position: absolute;
+  inset: -0.5px 0;
+  background: var(--ly-active);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+
+.ly-level {
+  inset: auto 16px 0 68px;
+  display: flex;
+  align-items: center;
+  height: 44px;
+  color: var(--ly-mute);
+}
+
+.ly-level .lyriad-slider {
+  flex: 1;
+  margin-inline: 9px 0;
+}
+
+.ly-level .ly-percent {
+  width: 41px;
+  font-size: 14px;
+}
+
+.ly-card[data-playing="true"] .ly-level,
+.ly-card[data-playing="true"] .ly-percent {
+  color: var(--ly-honey);
+}
+
+.ly-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  width: 100%;
+  height: 100%;
+  border: 1px dashed #705033;
+  border-radius: 10px;
+  color: var(--ly-sand);
+  background: #22160f;
+  font-size: 17px;
+}
+
+.ly-empty svg {
+  color: var(--ly-brass);
+}
+
+/* Cards too low for three lines: the fader moves up beside the time, and the
+   timeline down to the card's edge. Everything behind the dots is still one tap
+   away, on the name. */
+@container tracks (height < 474.9px) {
+  .ly-title {
+    inset: 5px 14px auto 68px;
+    font-size: clamp(14px, calc((100cqi - 90px) / (var(--chars) * 0.489)), 17px);
+  }
+
+  .ly-card:has(.ly-grip) .ly-title {
+    right: 48px;
+  }
+
+  .ly-open {
+    inset: 0 0 0 66px;
+    clip-path: polygon(
+      0 0,
+      100% 0,
+      100% calc(100% - 45px),
+      112px calc(100% - 45px),
+      112px 100%,
+      0 100%
+    );
+  }
+
+  /* The clip would cut an outline off, so the focus mark goes inside. */
+  .ly-player .ly-open:focus-visible {
+    outline: none;
+    background: #ffd78c2e;
+  }
+
+  .ly-card:has(.ly-grip) .ly-open {
+    right: 48px;
+  }
+
+  .ly-more:not(.ly-grip) {
+    display: none;
+  }
+
+  /* Too low for the handle to sit above the fader, so it gets the whole edge. */
+  .ly-more.ly-grip {
+    bottom: 0;
+    align-items: center;
+    padding-top: 0;
+  }
+
+  .ly-card:has(.ly-grip) .ly-level {
+    right: 50px;
+  }
+
+  .ly-time {
+    top: auto;
+    bottom: 14px;
+    font-size: 14px;
+  }
+
+  .ly-line {
+    inset: auto 12px 3px;
+  }
+
+  .ly-level {
+    left: 180px;
+    bottom: 2px;
+  }
+
+  .ly-level .ly-volume-icon,
+  .ly-level .ly-percent {
+    display: none;
+  }
+
+  .ly-level .lyriad-slider {
+    margin: 0;
+  }
+}
+
+/* ---- tracks playing where they can't be seen ---- */
+
+.ly-elsewhere {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ly-elsewhere p {
+  flex: none;
+  color: var(--ly-mute);
+  font-size: 14px;
+}
+
+.ly-elsewhere button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  max-width: 18rem;
+  height: 44px;
+  padding-inline: 10px;
+  color: var(--ly-honey);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.ly-elsewhere .ly-time {
+  position: static;
+  font-weight: 400;
+}
+
+/* Messages rise from the dock's edge, clear of the pads. */
+.ly-notice {
+  position: relative;
+  z-index: 6;
+  height: 0;
+}
+
+.ly-notice > [role="status"] {
+  position: absolute;
+  bottom: 8px;
+}
+
+.ly-notice button {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+/* ---- one-shots ---- */
+
+.ly-dock {
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: var(--ly-dock-head) var(--ly-dock-key) var(--ly-dock-sub) var(
+      --ly-dock-key
+    );
+  padding: 0 max(var(--ly-gutter), env(safe-area-inset-right))
+    max(var(--ly-dock-foot), env(safe-area-inset-bottom))
+    max(var(--ly-gutter), env(safe-area-inset-left));
+  border-top: 1px solid #946332;
+  background: linear-gradient(#372317, #23150e, #190f09);
+  box-shadow:
+    inset 0 1px 0 #e1a15333,
+    0 -8px 0 #10070359;
+}
+
+.ly-dock-head {
+  display: flex;
+  grid-area: 1 / 1;
+  align-items: center;
+  min-width: 0;
+}
+
+.ly-dock-head h2 {
+  flex: none;
+  width: 125px;
+  font-size: 16px;
+  letter-spacing: 0.1px;
+}
+
+.ly-set-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 44px;
+  max-width: 200px;
+  height: 44px;
+  padding-inline: 8px;
+  border-radius: 8px;
+  color: var(--ly-sand);
+  font-weight: 600;
+}
+
+.ly-pager {
+  display: flex;
+  flex: none;
+  margin-left: 2px;
+  align-items: center;
+  color: var(--ly-sand);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ly-star {
+  display: none;
+}
+
+.ly-effects-fader {
+  display: flex;
+  flex: 0 1 37%;
+  max-width: 262px;
+  align-items: center;
+  margin-left: auto;
+  gap: 5px;
+}
+
+.ly-effects-fader .ly-percent {
+  width: 44px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.ly-keys {
+  display: grid;
+  grid-area: 2 / 1;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ly-keys[data-row="favorites"] {
+  grid-area: 4 / 1;
+}
+
+.ly-favorites-head {
+  display: flex;
+  grid-area: 3 / 1;
+  align-items: center;
+  gap: 9px;
+  color: var(--ly-brass);
+  font-weight: 600;
+}
+
+.ly-favorites-head::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  margin-left: 5px;
+  background: var(--ly-rule);
+}
+
+.ly-key {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 3px 4px 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  color: var(--ly-brass);
+  background:
+    var(--ly-key) padding-box,
+    var(--ly-edge) border-box;
+  box-shadow:
+    inset 0 1px 0 #ffedc54f,
+    0 0 0 1.5px #130b06,
+    0 2px 0 1.5px #130b06,
+    0 0 0 2.5px #533720;
+  transition:
+    transform var(--ly-press) ease-out,
+    box-shadow var(--ly-press) ease-out;
+}
+
+.ly-keys[data-row="favorites"] .ly-key {
+  background:
+    var(--ly-button) padding-box,
+    var(--ly-edge) border-box;
+}
+
+.ly-key:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow:
+    inset 0 2px 5px #130b0699,
+    0 0 0 1.5px #130b06,
+    0 0 0 2.5px #533720;
+}
+
+.ly-keys .ly-key[aria-pressed="true"],
+.ly-keys .ly-key[data-shot="true"] {
+  border-color: #ffde94;
+  color: var(--ly-ink);
+  background: var(--ly-metal);
+}
+
+.ly-key:disabled {
+  color: #a98a66;
+}
+
+.ly-key > svg:first-child {
+  flex: none;
+  width: clamp(22px, calc(var(--ly-dock-key) * 0.4), 31px);
+  height: clamp(22px, calc(var(--ly-dock-key) * 0.4), 31px);
+  filter: drop-shadow(0 1.5px 0 #1c0b03);
+}
+
+.ly-key[aria-pressed="true"] > svg:first-child,
+.ly-key[data-shot="true"] > svg:first-child {
+  filter: none;
+}
+
+.ly-key-name {
+  width: 100%;
+  overflow: hidden;
+  color: var(--ly-text);
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ly-key[aria-pressed="true"] .ly-key-name,
+.ly-key[data-shot="true"] .ly-key-name {
+  color: var(--ly-ink);
+}
+
+.ly-key:disabled .ly-key-name {
+  color: var(--ly-mute);
+}
+
+.ly-key-note {
+  color: var(--ly-mute);
+  font-size: 12px;
+}
+
+.ly-key-loop,
+.ly-key-pencil {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+}
+
+.ly-key-pencil {
+  right: auto;
+  left: 5px;
+}
+
+.ly-keys .ly-key[data-empty="true"] {
+  border: 1px dashed #705033;
+  color: var(--ly-mute);
+  background: #22160f;
+  box-shadow: none;
+}
+
+@media (min-height: 1060px) {
+  .ly-key {
+    gap: 9px;
+  }
+}
+
+/* A low, wide window: both rows side by side. */
+@media (max-height: 914.98px) and (min-width: 1024px) {
+  .ly-dock {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: var(--ly-dock-head) var(--ly-dock-key);
+    column-gap: 20px;
+  }
+
+  .ly-dock-head {
+    grid-area: 1 / 1 / 2 / 3;
+  }
+
+  .ly-favorites-head {
+    grid-area: 1 / 2;
+    justify-self: start;
+    padding-left: 4px;
+  }
+
+  .ly-favorites-head::after {
+    display: none;
+  }
+
+  .ly-keys[data-row="favorites"] {
+    grid-area: 2 / 2;
+  }
+}
+
+/* A low window without that width, and any phone: one row, and the star trades
+   the set for the favourites. */
+@media (max-width: 659.98px), (max-height: 914.98px) and (max-width: 1023.98px) {
+  .ly-dock {
+    grid-template-rows: var(--ly-dock-head) var(--ly-dock-key);
+  }
+
+  .ly-favorites-head,
+  .ly-dock[data-favorites="true"] .ly-keys[data-row="set"],
+  .ly-dock[data-favorites="true"] .ly-pager,
+  .ly-dock:not([data-favorites="true"]) .ly-keys[data-row="favorites"] {
+    display: none;
+  }
+
+  .ly-keys[data-row="favorites"] {
+    grid-area: 2 / 1;
+  }
+
+  .ly-star {
+    display: inline-flex;
+    color: var(--ly-brass);
+  }
+}
+
+/* ---- phone ---- */
+
+@media (max-width: 659.98px) {
+  .ly-campaign,
+  .ly-tabs,
+  .ly-bus h3,
+  .ly-go-label,
+  .ly-transport .ly-percent,
+  .ly-fade-label,
+  .ly-dock-head h2,
+  .ly-effects-fader .ly-percent,
+  .ly-prepare-bar p,
+  .ly-mix-face svg,
+  .ly-transport .ly-divider:first-of-type {
+    display: none;
+  }
+
+  .ly-brand {
+    font-size: 17px;
+    letter-spacing: 0.9px;
+  }
+
+  .ly-phone-scene {
+    display: flex;
+    align-items: center;
+    height: var(--ly-tabs);
+  }
+
+  .ly-phone-scene > button:last-child {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    min-width: 0;
+    height: 44px;
+    padding-right: 12px;
+    font-size: 15px;
+    letter-spacing: 0.9px;
+  }
+
+  .ly-phone-scene > button:last-child span {
+    flex: 1;
+    padding-right: 22px;
+  }
+
+  .ly-go {
+    min-width: 54px;
+    padding-left: 5px;
+  }
+
+  .ly-master-fader {
+    gap: 4px;
+    padding-inline: 0 12px;
+  }
+
+  .ly-fade-button {
+    padding-inline: 4px 8px;
+  }
+
+  .ly-fade-button b {
+    margin-inline: 10px 6px;
+    font-size: 15px;
+  }
+
+  .ly-mix-keys {
+    gap: 4px;
+    padding-inline: 0 2px;
+  }
+
+  .ly-mix-face {
+    padding-inline: 2px;
+  }
+
+  .ly-mix-face span {
+    font-size: clamp(11px, calc((100cqi - 7px) / (var(--chars) * 0.49)), 14px);
+  }
+
+  .ly-buses {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .ly-bus-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .ly-bus-tabs button {
+    min-width: 46px;
+    height: 44px;
+    padding-inline: 3px;
+    border-radius: 6px;
+    color: var(--ly-sand);
+    background: #302014;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .ly-bus-tabs button[aria-pressed="true"] {
+    color: var(--ly-honey);
+    background: #52351b;
+  }
+
+  .ly-bus {
+    padding-left: 12px;
+  }
+
+  .ly-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ly-bus[data-shown="false"],
+  .ly-slot[data-shown="false"] {
+    display: none;
+  }
+
+  /* One button is enough here: the last page leads back to the first. */
+  .ly-pager button:first-child {
+    display: none;
+  }
+
+  .ly-dock-head h2 + .ly-set-button {
+    max-width: 130px;
+    padding-left: 0;
+  }
+
+  .ly-effects-fader {
+    flex: 1;
+    max-width: none;
+  }
+
+  .ly-keys {
+    gap: 7px;
+  }
+
+  .ly-key {
+    padding-inline: 2px;
+  }
+
+  .ly-key-name {
+    font-size: 12.4px;
+  }
+}
+
+/* ---- sheets ---- */
+
+.ly-sheet {
+  width: min(var(--sheet-width, 420px), calc(100vw - 20px));
+  max-width: none;
+  max-height: min(84dvh, 860px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  color: var(--ly-text);
+  background:
+    linear-gradient(164deg, #3f2d20, #302117 40%, #271910) padding-box,
+    var(--ly-edge) border-box;
+  box-shadow: 0 18px 50px #090401cc;
+  font-size: 16px;
+}
+
+.ly-sheet[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.ly-sheet::backdrop {
+  background: #150c06ae;
+}
+
+.ly-sheet > header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 12px 8px 20px;
+}
+
+.ly-sheet > header h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--ly-brass);
+  font-family: var(--font-heading);
+  font-size: 26px;
+  font-weight: 500;
+  line-height: 1.15;
+}
+
+.ly-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 20px 20px;
+}
+
+.ly-sheet-body > p,
+.ly-sheet-body section > p {
+  color: var(--ly-sand);
+}
+
+.ly-sheet h3 {
+  margin-top: 8px;
+  color: var(--ly-honey);
+  font-family: var(--font-cinzel), Georgia, serif;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+}
+
+/* The menus moved in here were drawn for a mouse. On the desk they are used with
+   a finger, so every control in a sheet gets the full target and a size iOS
+   won't zoom in on. */
+.ly-sheet :is(button, select, input[type="text"], input[type="number"], a) {
+  min-height: 44px;
+  font-size: 16px;
+}
+
+.ly-sheet button {
+  min-width: 44px;
+}
+
+.ly-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 46px;
+  padding: 8px 14px;
+  border: 1px solid #755539;
+  border-radius: 8px;
+  color: var(--ly-text);
+  background: #412b1a;
+  text-align: left;
+}
+
+.ly-row svg {
+  flex: none;
+  color: var(--ly-brass);
+}
+
+.ly-row > span:first-of-type {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ly-row small {
+  color: var(--ly-mute);
+  font-size: 14px;
+}
+
+.ly-row[aria-pressed="true"],
+.ly-row[aria-current] {
+  border-color: #b67a37;
+  color: var(--ly-honey);
+}
+
+.ly-row[data-tone="danger"] {
+  color: #ffb9a8;
+}
+
+.ly-row[data-tone="primary"] {
+  justify-content: center;
+  border-color: #ffde94;
+  color: var(--ly-ink);
+  background: var(--ly-metal);
+  font-weight: 600;
+}
+
+.ly-row[data-tone="primary"] svg {
+  color: inherit;
+}
+
+.ly-row[data-tone="primary"] > span:first-of-type {
+  flex: none;
+}
+
+.ly-row:disabled {
+  opacity: 0.45;
+}
+
+@media (hover: hover) {
+  .ly-row:not(:disabled):hover {
+    border-color: var(--ly-brass);
+  }
+}
+
+.ly-row-group {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 8px;
+}
+
+.ly-row-group .ly-row {
+  justify-content: center;
+  padding-inline: 8px;
+  text-align: center;
+}
+
+.ly-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--ly-sand);
+}
+
+.ly-field :is(input, select) {
+  width: 100%;
+  min-height: 46px;
+  padding: 8px 14px;
+  border: 1px solid #755539;
+  border-radius: 8px;
+  color: var(--ly-text);
+  background: #1e120c;
+}
+
+.ly-field input[type="range"] {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.ly-field output {
+  color: var(--ly-honey);
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ly-pad-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
+  gap: 8px;
+}
+
+.ly-symbols {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(48px, 1fr));
+  gap: 4px;
+}
+
+.ly-symbols button[aria-pressed="true"] {
+  color: var(--ly-ink);
+  background: var(--ly-metal);
+}
+
+.ly-mix-row {
+  display: flex;
+  gap: 8px;
+}
+
+.ly-mix-row > :not(:first-child) {
+  flex: none;
+  width: auto;
+}
+
+.ly-status {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  color: var(--ly-sand);
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ly-stage *,
+  .ly-stage *::before,
+  .ly-stage *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+
+  .ly-player :is(.ly-key, .ly-mix):active:not(:disabled),
+  .ly-go:active:not(:disabled) .ly-go-disc,
+  .ly-play:active:not(:disabled) > span {
+    transform: none;
+  }
+
+  .animate-page-fade {
+    animation: none;
+  }
+}

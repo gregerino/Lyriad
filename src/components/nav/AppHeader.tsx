@@ -5,6 +5,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { QuickAccessPanel } from "@/components/nav/QuickAccessPanel";
+import { OPEN_MENU_EVENT } from "@/components/player/PlayerHeader";
+import { isSceneDesk } from "@/components/player/SceneStage";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { MenuIcon, XIcon } from "@/components/ui/icons";
 
@@ -21,6 +23,12 @@ export function AppHeader() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [open]);
 
+  useEffect(() => {
+    const show = () => setOpen(true);
+    window.addEventListener(OPEN_MENU_EVENT, show);
+    return () => window.removeEventListener(OPEN_MENU_EVENT, show);
+  }, []);
+
   // The drawer scrolls its own list; letting the page scroll behind it on a
   // tablet drags the mixer around under the user's thumb.
   useEffect(() => {
@@ -36,6 +44,8 @@ export function AppHeader() {
 
   return (
     <>
+      {/* A scene's desk brings its own header, and opens this drawer from it. */}
+      {!isSceneDesk(pathname) && (
       <header className="sticky top-0 z-40 border-b border-border bg-surface/90 backdrop-blur">
         <div className="mx-auto flex h-14 max-w-6xl items-center gap-3 px-4 sm:px-6">
           <Tooltip label="Meny" placement="bottom" align="start" className="flex-none">
@@ -54,17 +64,19 @@ export function AppHeader() {
             className="focus-ring flex items-center gap-2.5 rounded-sm font-display text-sm font-medium tracking-[0.2em] text-parchment-100 uppercase"
           >
             <Image
-              src="/lyriad-icon.png"
+              src="/appikon/lyriad-96.png"
               alt=""
-              width={64}
-              height={64}
+              width={96}
+              height={96}
+              unoptimized
               priority
-              className="h-8 w-8 flex-none"
+              className="h-9 w-9 flex-none rounded-[22%]"
             />
             Lyriad
           </Link>
         </div>
       </header>
+      )}
 
       <div
         role="presentation"
@@ -87,11 +99,12 @@ export function AppHeader() {
         <div className="mb-4 flex flex-none items-center justify-between">
           <span className="flex items-center gap-2.5 font-display text-sm font-medium tracking-[0.2em] text-parchment-100 uppercase">
             <Image
-              src="/lyriad-icon.png"
+              src="/appikon/lyriad-96.png"
               alt=""
-              width={64}
-              height={64}
-              className="h-8 w-8 flex-none"
+              width={96}
+              height={96}
+              unoptimized
+              className="h-9 w-9 flex-none rounded-[22%]"
             />
             Lyriad
           </span>

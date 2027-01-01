@@ -2,47 +2,55 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import {
   fadeOutLingeringScene,
   ONESHOT_GROUP_ID,
   type RenewUrl,
   useAudioEngine,
 } from "@/audio-engine";
-import { AudioUploader } from "@/components/audio/AudioUploader";
+import { ElsewhereBar, type PlayingTrack } from "@/components/player/ElsewhereBar";
+import { Fader } from "@/components/player/Fader";
+import { Glyph } from "@/components/player/Icon";
+import { EmptyKey, OneShotKey } from "@/components/player/OneShotKey";
+import { PlayerHeader } from "@/components/player/PlayerHeader";
+import { MIX_POSITIONS, PrepareBar, QuickMixes } from "@/components/player/QuickMixes";
+import { setStageScene } from "@/components/player/SceneStage";
+import { Sheet } from "@/components/player/Sheet";
+import {
+  DraftMixSheet,
+  FadeSheet,
+  FavoriteSheet,
+  PadSheet,
+  padName,
+  SaveMixSheet,
+  ScenesSheet,
+  SetEditorSheet,
+  SetsSheet,
+  SoundPicker,
+  TrackSheet,
+  type DraftMix,
+} from "@/components/player/sheets";
+import { ToolsSheet } from "@/components/player/ToolsSheet";
+import { EmptyTrack, TrackCard, type TrackStatus } from "@/components/player/TrackCard";
+import { Transport } from "@/components/player/Transport";
+import { usePlayerNav } from "@/components/player/usePlayerNav";
+import { useStableActions } from "@/components/player/useStableActions";
 import { AudioDebugPanel } from "@/components/scenes/AudioDebugPanel";
-import { MixerMenu } from "@/components/scenes/MixerMenu";
-import { groupKeyOf, OneShotSetTabs, UNGROUPED } from "@/components/scenes/OneShotSetTabs";
-import { SceneArtwork } from "@/components/scenes/SceneArtwork";
-import { SceneTabs } from "@/components/scenes/SceneTabs";
-import { MusicSlotCard } from "@/components/slots/MusicSlotCard";
-import { OneShotPad } from "@/components/slots/OneShotPad";
 import type { SlotLoadState } from "@/components/slots/types";
 import { SLOT_ATTRIBUTE, useSlotDrag } from "@/components/slots/useSlotDrag";
 import { NoticeBar, useNotice } from "@/components/ui/Notice";
-import { Popover } from "@/components/ui/Popover";
-import { Tooltip } from "@/components/ui/Tooltip";
-import { VolumeSlider } from "@/components/ui/VolumeSlider";
-import {
-  ChevronDownIcon,
-  LibraryIcon,
-  LoopIcon,
-  PauseIcon,
-  PlayIcon,
-  SpeakerOnIcon,
-  UploadIcon,
-} from "@/components/ui/icons";
-import { writeActiveCampaignId } from "@/lib/activeCampaign";
-import { PLAYBACK_URL_TTL_SECONDS } from "@/lib/audio/limits";
+import { readActiveCampaignId, writeActiveCampaignId } from "@/lib/activeCampaign";
+import { PLAYBACK_URL_TTL_SECONDS, stripExtension } from "@/lib/audio/limits";
 import { FADE_SETTING_KEY } from "@/lib/fadeSetting";
 import { LAST_SCENE_COOKIE } from "@/lib/lastScene";
 import { useStoredSetting } from "@/lib/useStoredSetting";
 import type {
   AudioFileWithMeta,
-  Campaign,
   Collection,
   MixPreset,
   MusicSlot,
+  OneShotFavorite,
   OneShotSet,
   OneShotSlot,
   Scene,
@@ -64,20 +72,8 @@ const FADE_DURATIONS_MS = [3000, 5000];
 const DEFAULT_BUS_VOLUME = 1;
 const DEFAULT_SLOT_VOLUME = 0.8;
 
-/**
- * How the user likes to work rather than anything about a particular scene,
- * so it follows the browser rather than the scene row — like FADE_SETTING_KEY.
- */
-const EMPTY_PADS_SETTING_KEY = "lyriad:show-empty-oneshots";
 /** Which one-shot set this scene was left on, per browser. */
 const ACTIVE_SET_KEY = (sceneId: string) => `lyriad:oneshot-set:${sceneId}`;
-/**
- * Which group the set tabs are narrowed to. Not per scene, unlike the set
- * itself: the group is how the shelf is being browsed, and it follows whichever
- * set is showing anyway.
- */
-const ACTIVE_GROUP_KEY = "lyriad:oneshot-group";
-
 /**
  * How often a music track asks for a fresh playback URL. Well inside the URL's
  * life: the one a track starts on was signed whenever the library was fetched,
@@ -100,8 +96,52 @@ function playbackUrlRenewal(audioFileId: string): RenewUrl {
   };
 }
 
-/** How far down the page the mixer has to go before the compact transport takes over. */
-const APP_HEADER_HEIGHT_PX = 56;
+/** One page of pads: what fits the dock in a row. */
+const PADS_PER_PAGE = 6;
+const FAVORITE_POSITIONS = [1, 2, 3, 4, 5, 6];
+/** A pad longer than this is stopped by a second press rather than started over. */
+const LONG_PAD_SECONDS = 20;
+
+/** Which buses a mix holds. The one-shots' own level isn't part of the music. */
+const MUSIC_BUSES = [
+  { id: "left", letter: "A" },
+  { id: "right", letter: "B" },
+] as const;
+
+/** A mix as it can be returned to: bus levels, track levels, and what was playing. */
+type MixSnapshot = Pick<MixPreset, "groupVolumes" | "slotVolumes" | "activeTracks">;
+type PastMix = { mix: MixSnapshot; selectedMixId: string | null };
+const MAX_UNDO = 10;
+
+/** A change to the scene's tracks, held back until Spara. */
+type DraftOp =
+  | { kind: "patch"; slotIndex: number; body: Record<string, unknown> }
+  | { kind: "swap"; from: number; to: number };
+
+/**
+ * An open Förbered. The desk shows and plays the changes as they are made; what
+ * is kept here is how to send them, and how things stood before.
+ */
+type Draft = {
+  mix: DraftMix | null;
+  saving: boolean;
+  before: {
+    musicSlots: MusicSlot[];
+    presets: MixPreset[];
+    favorites: OneShotFavorite[];
+    history: PastMix[];
+    selectedMixId: string | null;
+    mix: MixSnapshot;
+  };
+};
+
+type OpenSheet =
+  | { kind: "scenes" | "fade" | "sets" | "set" | "tools" | "draftMix" }
+  | { kind: "track" | "addTrack"; slotIndex: number }
+  | { kind: "pad"; setId: string; slotIndex: number }
+  | { kind: "favorite" | "saveMix"; position: number };
+
+type PatchResult = { ok: boolean; status: number; error?: string; stale?: boolean };
 
 function replaceMusicSlot(scene: Scene, slot: MusicSlot): Scene {
   return {
@@ -168,7 +208,6 @@ export function SceneClient({ sceneId }: SceneClientProps) {
   const [oneShotSets, setOneShotSets] = useState<OneShotSet[]>([]);
   const [audioFiles, setAudioFiles] = useState<AudioFileWithMeta[]>([]);
   const [collections, setCollections] = useState<Collection[]>([]);
-  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
@@ -183,17 +222,11 @@ export function SceneClient({ sceneId }: SceneClientProps) {
   const [oneshotSlotErrors, setOneshotSlotErrors] = useState<Record<string, string | null>>({});
   const [creatingSet, setCreatingSet] = useState(false);
 
-  const [collapsedColumns, setCollapsedColumns] = useState<Record<string, boolean>>({});
   /** Ticked fade length, applied to both directions of master play/pause. */
   const [fadeDurationMs, setFadeDurationMs] = useStoredSetting<number | null>(
     FADE_SETTING_KEY,
     null
   );
-  /**
-   * Whether the pad grid shows all twenty slots or only what is filled. A scene
-   * with three sounds in it was otherwise seventeen dashed rectangles.
-   */
-  const [showEmptyPads, setShowEmptyPads] = useStoredSetting(EMPTY_PADS_SETTING_KEY, false);
   /**
    * The set the pad grid is showing. Remembered per scene even though sets are
    * shared: which bank of pads a scene wants is a property of the scene as
@@ -203,17 +236,36 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     ACTIVE_SET_KEY(sceneId),
     null
   );
-  /** The group the tabs are narrowed to; null shows every set at once. */
-  const [groupFilter, setGroupFilter] = useStoredSetting<string | null>(ACTIVE_GROUP_KEY, null);
+  const nav = usePlayerNav();
+  /** Null shows every campaign's favourites at once. */
+  const [activeCampaignId, setActiveCampaignId] = useState<string | null>(null);
 
-  /** True once the desk's own transport has scrolled out from under the header. */
-  const [transportOffscreen, setTransportOffscreen] = useState(false);
-  const compactTransportAnchors = useRef(new Set<Element>());
-  const mobileTransportRef = useRef<HTMLDivElement>(null);
-  const deskTransportRef = useRef<HTMLDivElement>(null);
+  const [sheet, setSheet] = useState<OpenSheet | null>(null);
+  const [page, setPage] = useState(0);
+  /** Where there is one row of pads: whether it holds the favourites. */
+  const [showFavorites, setShowFavorites] = useState(false);
+  /** Which bus a phone is showing. */
+  const [shownBus, setShownBus] = useState<"left" | "right">("left");
+  const scrollerRef = useRef<HTMLDivElement>(null);
+
+  const [favorites, setFavorites] = useState<OneShotFavorite[]>([]);
+  const [selectedMixId, setSelectedMixId] = useState<string | null>(null);
+  const [history, setHistory] = useState<PastMix[]>([]);
+  /** What Pausa alla let go of, and Fortsätt takes up again. */
+  const [pausedSlots, setPausedSlots] = useState<number[]>([]);
+  /** Asked to play before their audio had arrived; they start when it does. */
+  const [queuedSlots, setQueuedSlots] = useState<number[]>([]);
+
+  const [draft, setDraftState] = useState<Draft | null>(null);
+  /** Read by writes that began before the latest render. */
+  const draftRef = useRef<Draft | null>(null);
+  const draftOpsRef = useRef<DraftOp[]>([]);
+  function setDraft(next: Draft | null) {
+    draftRef.current = next;
+    setDraftState(next);
+  }
 
   const [mixPresets, setMixPresets] = useState<MixPreset[]>([]);
-  const [deletingPresetId, setDeletingPresetId] = useState<string | null>(null);
   const [deletingScene, setDeletingScene] = useState(false);
 
   const loadedMusicRef = useRef<Record<number, string>>({});
@@ -226,7 +278,9 @@ export function SceneClient({ sceneId }: SceneClientProps) {
   const musicWritesRef = useRef<Promise<unknown>>(Promise.resolve());
   /** Counts swaps, so an answer from before one isn't written over what came after. */
   const swapCountRef = useRef(0);
-  const persistTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const persistTimers = useRef<
+    Record<string, { timer: ReturnType<typeof setTimeout>; run: () => void }>
+  >({});
 
   const {
     tracks,
@@ -244,6 +298,8 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     seek,
     getPosition,
     crossfade,
+    applyMix,
+    stopAll,
     setVolume,
     setLoop,
     setMuted,
@@ -258,41 +314,23 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     removeOneShotSlot,
   } = useAudioEngine(sceneId, scene?.name);
 
-  /**
-   * Falls back to the first set whenever the remembered one is gone — preferring
-   * one from the group being browsed, so a scene with no memory of its own opens
-   * in the group the switcher is on rather than dragging it elsewhere.
-   */
-  const activeSet =
-    oneShotSets.find((set) => set.id === storedSetId) ??
-    oneShotSets.find((set) => groupFilter === null || groupKeyOf(set) === groupFilter) ??
-    oneShotSets[0] ??
-    null;
+  const activeSet = oneShotSets.find((set) => set.id === storedSetId) ?? oneShotSets[0] ?? null;
 
   const audioFilesById = useMemo(
     () => new Map(audioFiles.map((f) => [f.id, f])),
     [audioFiles]
   );
-  const musicLibraryFiles = useMemo(
-    () => audioFiles.filter((f) => f.category === "music" || f.category === null),
-    [audioFiles]
-  );
-  const oneshotLibraryFiles = useMemo(
-    () => audioFiles.filter((f) => f.category === "oneshot" || f.category === null),
-    [audioFiles]
-  );
-
   async function fetchAll() {
     setLoadError(null);
     try {
-      const [sceneRes, filesRes, setsRes, presetsRes, collectionsRes, campaignsRes] =
+      const [sceneRes, filesRes, setsRes, presetsRes, collectionsRes, favoritesRes] =
         await Promise.all([
           fetch(`/api/scenes/${sceneId}`),
           fetch("/api/audio-files"),
           fetch("/api/oneshot-sets"),
           fetch(`/api/scenes/${sceneId}/mix-presets`),
           fetch("/api/collections"),
-          fetch("/api/campaigns"),
+          fetch("/api/oneshot-favorites"),
         ]);
       if (sceneRes.status === 404) {
         setNotFound(true);
@@ -315,11 +353,12 @@ export function SceneClient({ sceneId }: SceneClientProps) {
         const { presets } = await presetsRes.json();
         setMixPresets(presets);
       }
-      // Only feeds the mixer menu's campaign picker; the tab bar fetches its
-      // own list, so losing this costs the menu a dropdown and nothing else.
-      if (campaignsRes.ok) {
-        const { campaigns: campaignRows } = await campaignsRes.json();
-        setCampaigns(campaignRows);
+      if (favoritesRes.ok) {
+        const { favorites: rows } = await favoritesRes.json();
+        setFavorites(rows);
+      }
+      if (!presetsRes.ok || !favoritesRes.ok) {
+        notify("Snabbmixar och favoriter kunde inte läsas in.", { tone: "danger" });
       }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : "Kunde inte ladda scenen");
@@ -334,55 +373,18 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fetchAll only depends on sceneId, which is stable for the component's lifetime (page.tsx keys on it)
   }, [sceneId]);
 
-  /**
-   * Watches whichever transport this breakpoint actually renders and reports
-   * when it has scrolled up past the app header. Both anchors are observed:
-   * the one belonging to the other breakpoint is `display: none`, which never
-   * reports a negative top, so exactly one of them can ever be "passed".
-   */
+  useLayoutEffect(() => {
+    if (scene) setStageScene(scene.name);
+  }, [scene]);
+
+  // Opening a scene takes the tabs to its campaign: going there is itself a
+  // statement about which game is being run.
+  const sceneCampaignId = scene?.campaignId;
   useEffect(() => {
-    const anchors = [mobileTransportRef.current, deskTransportRef.current].filter(
-      (el): el is HTMLDivElement => el !== null
-    );
-    if (anchors.length === 0) return;
-
-    const passed = compactTransportAnchors.current;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          // isIntersecting alone can't tell "scrolled above" from "still below
-          // the fold", and only the former should summon the compact bar.
-          if (!entry.isIntersecting && entry.boundingClientRect.top < 0) {
-            passed.add(entry.target);
-          } else {
-            passed.delete(entry.target);
-          }
-        }
-        setTransportOffscreen(passed.size > 0);
-      },
-      { rootMargin: `-${APP_HEADER_HEIGHT_PX}px 0px 0px 0px` }
-    );
-    for (const anchor of anchors) observer.observe(anchor);
-
-    return () => {
-      observer.disconnect();
-      passed.clear();
-    };
-    // The anchors only exist once the scene has rendered, so this has to re-run
-    // when it arrives — and again if the user navigates to a different one.
-  }, [scene?.id]);
-
-  /**
-   * Keeps the group switcher on the group the showing set actually belongs to.
-   * The set is remembered per scene and the group is not, so opening a scene
-   * that ended in another group would otherwise show a row of tabs with no
-   * active one in it.
-   */
-  useEffect(() => {
-    if (!activeSet || groupFilter === null) return;
-    const key = groupKeyOf(activeSet);
-    if (key !== groupFilter) setGroupFilter(key);
-  }, [activeSet, groupFilter, setGroupFilter]);
+    if (sceneCampaignId) writeActiveCampaignId(sceneCampaignId);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reading a cookie, nothing to subscribe to
+    setActiveCampaignId(sceneCampaignId ?? readActiveCampaignId());
+  }, [sceneCampaignId]);
 
   // Remembers the most recently opened scene so "/" can land back on its mixer view.
   useEffect(() => {
@@ -396,7 +398,8 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     slotIndex: number,
     audioFileId: string,
     volume: number,
-    loop: boolean
+    loop: boolean,
+    fresh = false
   ) {
     const file = audioFilesById.get(audioFileId);
     if (!file) {
@@ -408,10 +411,12 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     }
     setMusicLoadState((prev) => ({ ...prev, [slotIndex]: { status: "loading" } }));
     try {
+      // A retry gets a new URL: the old one may be the very thing that failed.
+      const url = fresh ? await playbackUrlRenewal(audioFileId).resolve() : file.playbackUrl;
       await loadTrackFromUrl(
         musicTrackId(slotIndex),
         file.filename,
-        file.playbackUrl,
+        url,
         musicGroupId(slotIndex),
         { volume, loop, sourceKey: audioFileId, renewUrl: playbackUrlRenewal(audioFileId) }
       );
@@ -477,28 +482,47 @@ export function SceneClient({ sceneId }: SceneClientProps) {
         setMusicLoadState((prev) => ({ ...prev, [slot.slotIndex]: { status: "idle" } }));
       }
     }
-    // Only the set on screen is decoded, and what it decodes stays loaded for as
+    // The set on screen and the favourites are decoded, and stay loaded for as
     // long as the scene is: switching back to a set is instant, and a looping
-    // pad fired in one set keeps playing while another set is showing.
-    for (const slot of activeSet?.slots ?? []) {
+    // pad goes on while another set is showing. What the dock shows first is
+    // fetched first, so the other pads don't compete with it.
+    const shownPads = activeSet?.slots.filter((slot) => slot.audioFileId) ?? [];
+    const favoritePads = favorites.flatMap(
+      (f) => findOneShotSlot(oneShotSets, f.setId, f.slotIndex) ?? []
+    );
+    const ranked = [
+      ...shownPads.slice(0, PADS_PER_PAGE),
+      ...favoritePads,
+      ...shownPads.slice(PADS_PER_PAGE),
+      ...(activeSet?.slots.filter((slot) => !slot.audioFileId) ?? []),
+    ];
+    const first: (() => Promise<void>)[] = [];
+    const later: (() => Promise<void>)[] = [];
+    ranked.forEach((slot, rank) => {
       const trackId = oneshotTrackId(slot.setId, slot.slotIndex);
-      if (slot.audioFileId) {
-        if (loadedOneshotRef.current[trackId] !== slot.audioFileId) {
-          loadedOneshotRef.current[trackId] = slot.audioFileId;
-          void loadOneshotAudio(
-            slot.setId,
-            slot.slotIndex,
-            slot.audioFileId,
-            slot.volume,
-            slot.loop
-          );
+      const { audioFileId } = slot;
+      if (audioFileId) {
+        if (loadedOneshotRef.current[trackId] !== audioFileId) {
+          loadedOneshotRef.current[trackId] = audioFileId;
+          (rank < PADS_PER_PAGE * 2 ? first : later).push(async () => {
+            // May have been reassigned while it waited its turn.
+            if (loadedOneshotRef.current[trackId] !== audioFileId) return;
+            await loadOneshotAudio(
+              slot.setId,
+              slot.slotIndex,
+              audioFileId,
+              slot.volume,
+              slot.loop
+            );
+          });
         }
       } else if (loadedOneshotRef.current[trackId]) {
         delete loadedOneshotRef.current[trackId];
         removeOneShotSlot(trackId);
         setOneshotLoadState((prev) => ({ ...prev, [trackId]: { status: "idle" } }));
       }
-    }
+    });
+    void Promise.all(first.map((load) => load())).then(() => later.forEach((load) => void load()));
 
     // Anything held for a pad that no longer exists — a deleted set, or a slot
     // reassigned in a set that isn't showing — goes, playing or not. It decodes
@@ -514,9 +538,20 @@ export function SceneClient({ sceneId }: SceneClientProps) {
       if (livePads.has(`${trackId}:${audioFileId}`)) continue;
       delete loadedOneshotRef.current[trackId];
       removeOneShotSlot(trackId);
+      setOneshotLoadState((prev) => ({ ...prev, [trackId]: { status: "idle" } }));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally re-runs only on scene/set/audioFilesById changes; engine calls are ref-guarded above
-  }, [scene, oneShotSets, activeSet?.id, audioFilesById]);
+  }, [scene, oneShotSets, favorites, activeSet?.id, audioFilesById]);
+
+  // A track asked for while it was loading starts the moment it can.
+  useEffect(() => {
+    const ready = queuedSlots.filter((i) => musicLoadState[i]?.status === "loaded");
+    if (ready.length === 0) return;
+    for (const slotIndex of ready) startMusic(slotIndex);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the queue is emptied by what it was waiting for
+    setQueuedSlots((prev) => prev.filter((i) => !ready.includes(i)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reacts to audio arriving; startMusic is only how
+  }, [queuedSlots, musicLoadState]);
 
   /**
    * A file uploaded from inside a slot is already registered in the library,
@@ -534,17 +569,32 @@ export function SceneClient({ sceneId }: SceneClientProps) {
 
   function schedulePersist(key: string, fn: () => void, delay = 500) {
     const timers = persistTimers.current;
-    if (timers[key]) clearTimeout(timers[key]);
-    timers[key] = setTimeout(() => {
+    if (timers[key]) clearTimeout(timers[key].timer);
+    const run = () => {
       delete timers[key];
       fn();
-    }, delay);
+    };
+    timers[key] = { timer: setTimeout(run, delay), run };
   }
 
+  /** Sends every music level still waiting out its debounce, or drops it. */
+  function settleMusicTimers(how: "run" | "drop") {
+    for (const [key, { timer, run }] of Object.entries(persistTimers.current)) {
+      if (!key.startsWith("music-")) continue;
+      clearTimeout(timer);
+      if (how === "run") run();
+      else delete persistTimers.current[key];
+    }
+  }
+
+  // Leaving within the debounce still saves: these write straight to the server.
   useEffect(() => {
     const timers = persistTimers.current;
     return () => {
-      for (const timer of Object.values(timers)) clearTimeout(timer);
+      for (const { timer, run } of Object.values(timers)) {
+        clearTimeout(timer);
+        if (!draftRef.current) run();
+      }
     };
   }, []);
 
@@ -555,6 +605,21 @@ export function SceneClient({ sceneId }: SceneClientProps) {
   }
 
   function patchMusicSlot(slotIndex: number, body: Record<string, unknown>) {
+    if (draftRef.current) {
+      // Shown at once, sent by Spara. One slot's edits are folded together as
+      // long as no move has come between them — except a new file, which the
+      // server only takes once the slot has been cleared.
+      const ops = draftOpsRef.current;
+      const since = ops.slice(ops.findLastIndex((op) => op.kind === "swap") + 1);
+      const same = since.findLast((op) => op.kind === "patch" && op.slotIndex === slotIndex);
+      if (same?.kind === "patch" && !("audioFileId" in body)) Object.assign(same.body, body);
+      else ops.push({ kind: "patch", slotIndex, body: { ...body } });
+      setScene((prev) => {
+        const slot = prev?.musicSlots.find((s) => s.slotIndex === slotIndex);
+        return prev && slot ? replaceMusicSlot(prev, { ...slot, ...body }) : prev;
+      });
+      return Promise.resolve<PatchResult>({ ok: true, status: 200 });
+    }
     const swapCount = swapCountRef.current;
     return queueMusicWrite(() => sendMusicSlotPatch(slotIndex, body, swapCount));
   }
@@ -563,7 +628,7 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     slotIndex: number,
     body: Record<string, unknown>,
     swapCount: number
-  ): Promise<{ ok: boolean; status: number; error?: string; stale?: boolean }> {
+  ): Promise<PatchResult> {
     try {
       const res = await fetch(`/api/scenes/${sceneId}/music-slots/${slotIndex}`, {
         method: "PATCH",
@@ -582,7 +647,7 @@ export function SceneClient({ sceneId }: SceneClientProps) {
       const { slot } = await res.json();
       // The number may belong to another track by now; the desk already shows
       // the edit itself, moved along with its own.
-      if (swapCount === swapCountRef.current) {
+      if (swapCount === swapCountRef.current && !draftRef.current) {
         setScene((prev) => (prev ? replaceMusicSlot(prev, slot) : prev));
       }
       return { ok: true, status: res.status };
@@ -714,9 +779,17 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     setMusicLoadState((prev) => swapKeys(prev, from, to));
     setMusicSlotErrors((prev) => ({ ...prev, [from]: null, [to]: null }));
     setScene((prev) => (prev ? swapSceneSlots(prev, from, to) : prev));
-    setMixPresets((prev) =>
-      prev.map((preset) => ({ ...preset, slotVolumes: swapKeys(preset.slotVolumes, from, to) }))
-    );
+    const move = (slots: number[]) =>
+      slots.map((slot) => (slot === from ? to : slot === to ? from : slot));
+    const moveMix = <T extends MixSnapshot>(mix: T): T => ({
+      ...mix,
+      slotVolumes: swapKeys(mix.slotVolumes, from, to),
+      activeTracks: mix.activeTracks && swapKeys(mix.activeTracks, from, to),
+    });
+    setPausedSlots(move);
+    setQueuedSlots(move);
+    setMixPresets((prev) => prev.map(moveMix));
+    setHistory((prev) => prev.map((past) => ({ ...past, mix: moveMix(past.mix) })));
   }
 
   /**
@@ -732,27 +805,16 @@ export function SceneClient({ sceneId }: SceneClientProps) {
 
     // A level still waiting out its debounce is saved now, ahead of the swap,
     // while its slot number still means the same track.
-    for (const slotIndex of [from, to]) {
-      const key = `music-volume-${slotIndex}`;
-      const timer = persistTimers.current[key];
-      if (!timer) continue;
-      clearTimeout(timer);
-      delete persistTimers.current[key];
-      const volume = scene.musicSlots.find((s) => s.slotIndex === slotIndex)?.volume;
-      if (volume !== undefined) void patchMusicSlot(slotIndex, { volume });
-    }
+    settleMusicTimers("run");
 
     applyMusicSwap(from, to);
+    if (draftRef.current) {
+      draftOpsRef.current.push({ kind: "swap", from, to });
+      return;
+    }
     const swapCount = swapCountRef.current;
 
-    const ok = await queueMusicWrite(async () => {
-      const res = await fetch(`/api/scenes/${sceneId}/music-slots/swap`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ from, to }),
-      }).catch(() => null);
-      return res?.ok ?? false;
-    });
+    const ok = await queueMusicWrite(() => sendSwap(from, to));
     if (ok) return;
     notify("Flytten kunde inte sparas.", { tone: "danger" });
     if (swapCount === swapCountRef.current) {
@@ -768,7 +830,17 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     setScene(stored);
   }
 
+  async function sendSwap(from: number, to: number): Promise<boolean> {
+    const res = await fetch(`/api/scenes/${sceneId}/music-slots/swap`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ from, to }),
+    }).catch(() => null);
+    return res?.ok ?? false;
+  }
+
   const slotDrag = useSlotDrag({
+    scrollerRef,
     canDrop: canSwapMusicSlots,
     onDrop: (from, to) => void swapMusicSlots(from, to),
   });
@@ -839,8 +911,14 @@ export function SceneClient({ sceneId }: SceneClientProps) {
 
   function handleMusicVolume(slotIndex: number, volume: number) {
     const trackId = musicTrackId(slotIndex);
-    const previous = scene?.musicSlots.find((s) => s.slotIndex === slotIndex)?.volume;
     if (tracks[trackId]) setVolume(trackId, volume);
+    storeMusicVolume(slotIndex, volume);
+  }
+
+  /** The level as the scene remembers it, which a mix sets without touching the sound. */
+  function storeMusicVolume(slotIndex: number, volume: number) {
+    const previous = scene?.musicSlots.find((s) => s.slotIndex === slotIndex)?.volume;
+    if (previous === volume) return;
     setScene((prev) =>
       prev
         ? replaceMusicSlot(prev, {
@@ -954,9 +1032,8 @@ export function SceneClient({ sceneId }: SceneClientProps) {
   }
 
   /**
-   * What a slot's own transport button does. Settles on pause, matching the
-   * master row: the playhead survives, so pressing play again picks the track
-   * up where it was rather than restarting it from the top.
+   * Pause rather than stop: the playhead survives, so pressing play again picks
+   * the track up where it was.
    */
   function pauseMusic(slotIndex: number) {
     const trackId = musicTrackId(slotIndex);
@@ -964,34 +1041,364 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     else pause(trackId);
   }
 
-  /** The deliberate version, from the slot's menu: silence and rewind. */
+  /** The deliberate version, from the track's sheet: silence and rewind. */
   function stopMusic(slotIndex: number) {
     const trackId = musicTrackId(slotIndex);
-    if (fadeDurationMs) fadeOut(trackId, fadeDurationMs, { then: "stop" });
-    else stop(trackId);
+    if (tracks[trackId]?.isPlaying && fadeDurationMs) {
+      fadeOut(trackId, fadeDurationMs, { then: "stop" });
+    } else stop(trackId);
   }
 
-  function toggleMasterPlayback() {
-    const loaded = scene?.musicSlots.filter(
-      (s) => musicLoadState[s.slotIndex]?.status === "loaded"
+  const isLoaded = (slotIndex: number) => musicLoadState[slotIndex]?.status === "loaded";
+  /** Sounding and meant to go on; a track on its way out has been let go of. */
+  const isSounding = (slotIndex: number) => {
+    const track = tracks[musicTrackId(slotIndex)];
+    return Boolean(track?.isPlaying && !track.fadingOut && !track.failed);
+  };
+
+  /** One track by hand. Whatever mix was chosen, this is no longer it. */
+  function toggleMusic(slotIndex: number) {
+    setSelectedMixId(null);
+    setPausedSlots((prev) => prev.filter((i) => i !== slotIndex));
+    if (!isLoaded(slotIndex)) {
+      setQueuedSlots((prev) =>
+        prev.includes(slotIndex) ? prev.filter((i) => i !== slotIndex) : [...prev, slotIndex]
+      );
+    } else if (isSounding(slotIndex)) pauseMusic(slotIndex);
+    else startMusic(slotIndex);
+  }
+
+  /** Loads a failed track again and plays it from where it broke off. */
+  async function retryMusic(slotIndex: number) {
+    const slot = scene?.musicSlots.find((s) => s.slotIndex === slotIndex);
+    if (!slot?.audioFileId) return;
+    const trackId = musicTrackId(slotIndex);
+    const position = tracks[trackId] ? getPosition(trackId) : 0;
+    await loadMusicAudio(slotIndex, slot.audioFileId, slot.volume, slot.loop, true);
+    if (position > 0 && getTrackSource(trackId)) seek(trackId, position);
+    setQueuedSlots((prev) => [...prev, slotIndex]);
+  }
+
+  /* ---- mixes ---- */
+
+  /** The desk as it stands. While everything is paused, that is what would resume. */
+  function currentMix(): MixSnapshot {
+    const slots = scene?.musicSlots.filter((s) => s.audioFileId) ?? [];
+    const sounding = slots.filter(
+      (s) => isSounding(s.slotIndex) || queuedSlots.includes(s.slotIndex)
     );
-    if (!loaded || loaded.length === 0) return;
-    const anyPlaying = loaded.some((s) => tracks[musicTrackId(s.slotIndex)]?.isPlaying);
-    if (!anyPlaying) handOverFromPreviousScene();
-    for (const s of loaded) {
-      const trackId = musicTrackId(s.slotIndex);
-      if (anyPlaying) {
-        if (!tracks[trackId]?.isPlaying) continue;
-        // Fading settles on pause, not stop, so the playhead survives — pressing
-        // play again picks up where the fade left off, same as an instant pause.
-        if (fadeDurationMs) fadeOut(trackId, fadeDurationMs, { then: "pause" });
-        else pause(trackId);
-      } else if (fadeDurationMs) {
-        fadeIn(trackId, fadeDurationMs);
-      } else {
-        play(trackId);
+    const active =
+      sounding.length > 0 ? sounding : slots.filter((s) => pausedSlots.includes(s.slotIndex));
+    return {
+      groupVolumes: Object.fromEntries(
+        MUSIC_BUSES.map((bus) => [bus.id, groups[bus.id]?.volume ?? 1])
+      ),
+      slotVolumes: Object.fromEntries(
+        slots.map((s) => [
+          String(s.slotIndex),
+          tracks[musicTrackId(s.slotIndex)]?.volume ?? s.volume,
+        ])
+      ),
+      activeTracks: Object.fromEntries(active.map((s) => [String(s.slotIndex), s.audioFileId!])),
+    };
+  }
+
+  /**
+   * Takes the desk to a mix over the chosen fade. `slots` is the scene as the
+   * mix knew it, which only differs while Avbryt is putting one back.
+   */
+  function goToMix(mix: MixSnapshot, slots = scene?.musicSlots ?? []) {
+    const { activeTracks } = mix;
+    const wanted = slots
+      .filter((slot) => slot.audioFileId)
+      .map((slot) => {
+        const known = mix.slotVolumes[slot.slotIndex];
+        // Another file has the slot by now: neither its level nor its playing
+        // is anything this mix says something about, and it isn't in it.
+        const replaced =
+          activeTracks?.[slot.slotIndex] !== undefined &&
+          activeTracks[slot.slotIndex] !== slot.audioFileId;
+        return {
+          slotIndex: slot.slotIndex,
+          volume: replaced || known === undefined ? slot.volume : known,
+          active:
+            activeTracks === null ? null : activeTracks[slot.slotIndex] === slot.audioFileId,
+        };
+      });
+
+    if (wanted.some((w) => w.active)) handOverFromPreviousScene();
+    applyMix(
+      {
+        groupVolumes: mix.groupVolumes,
+        tracks: wanted
+          .filter((w) => isLoaded(w.slotIndex))
+          .map((w) => ({
+            id: musicTrackId(w.slotIndex),
+            volume: w.volume,
+            active: w.active,
+          })),
+      },
+      fadeDurationMs ?? 0
+    );
+    if (activeTracks !== null) {
+      setPausedSlots([]);
+      setQueuedSlots(
+        wanted.filter((w) => w.active && !isLoaded(w.slotIndex)).map((w) => w.slotIndex)
+      );
+    }
+    for (const w of wanted) storeMusicVolume(w.slotIndex, w.volume);
+  }
+
+  function applyPreset(preset: MixPreset) {
+    if (preset.id !== selectedMixId) {
+      const past: PastMix = { mix: currentMix(), selectedMixId };
+      setHistory((prev) => [...prev, past].slice(-MAX_UNDO));
+    }
+    goToMix(preset);
+    setSelectedMixId(preset.id);
+    if (draft && preset.position) {
+      setDraft({
+        ...draft,
+        mix: { position: preset.position, name: preset.name, presetId: preset.id },
+      });
+    }
+  }
+
+  function undoMix() {
+    const past = history.at(-1);
+    if (!past) return;
+    setHistory(history.slice(0, -1));
+    goToMix(past.mix);
+    setSelectedMixId(past.selectedMixId);
+  }
+
+  async function sendMix(
+    mix: { name: string; position: number | null },
+    presetId: string | null
+  ): Promise<{ preset: MixPreset } | { error: string }> {
+    const res = await fetch(
+      `/api/scenes/${sceneId}/mix-presets${presetId ? `/${presetId}` : ""}`,
+      {
+        method: presetId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...mix, masterVolume, ...currentMix() }),
+      }
+    ).catch(() => null);
+    if (!res?.ok) {
+      const body = await res?.json().catch(() => null);
+      return { error: body?.error ?? "Mixen kunde inte sparas." };
+    }
+    return (await res.json()) as { preset: MixPreset };
+  }
+
+  /** Fills an empty key. Resolves to an error message, or null on success. */
+  async function saveNewMix(name: string, position: number): Promise<string | null> {
+    const result = await sendMix({ name, position }, null);
+    if ("error" in result) return result.error;
+    setMixPresets((prev) => [...prev, result.preset]);
+    setSelectedMixId(result.preset.id);
+    return null;
+  }
+
+  /** Gives a mix that has no key one of the free ones. */
+  async function placePreset(preset: MixPreset, position: number) {
+    const res = await fetch(`/api/scenes/${sceneId}/mix-presets/${preset.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ position }),
+    }).catch(() => null);
+    if (!res?.ok) return notify("Mixen kunde inte flyttas.", { tone: "danger" });
+    setMixPresets((prev) => prev.map((p) => (p.id === preset.id ? { ...p, position } : p)));
+  }
+
+  /* ---- transport ---- */
+
+  function togglePlayback() {
+    const slots = scene?.musicSlots.filter((s) => s.audioFileId).map((s) => s.slotIndex) ?? [];
+    const sounding = slots.filter(isSounding);
+    if (sounding.length > 0 || queuedSlots.length > 0) {
+      setPausedSlots([...sounding, ...queuedSlots]);
+      setQueuedSlots([]);
+      for (const slotIndex of sounding) pauseMusic(slotIndex);
+      return;
+    }
+    const resume = pausedSlots.length > 0 ? pausedSlots : null;
+    const selected = mixPresets.find((p) => p.id === selectedMixId);
+    if (!resume && selected?.activeTracks && Object.keys(selected.activeTracks).length > 0) {
+      goToMix(selected);
+      return;
+    }
+    setPausedSlots([]);
+    const start = resume ?? slots;
+    for (const slotIndex of start) if (isLoaded(slotIndex)) startMusic(slotIndex);
+    setQueuedSlots(start.filter((i) => musicLoadState[i]?.status === "loading"));
+  }
+
+  /** Everything silent at once and wound back, looping pads included. */
+  function stopEverything() {
+    stopAll();
+    handOverFromPreviousScene();
+    setPausedSlots([]);
+    setQueuedSlots([]);
+  }
+
+  /* ---- Förbered ---- */
+
+  function startDraft() {
+    if (!scene) return;
+    // What was changed before this belongs to the scene, not to the draft.
+    settleMusicTimers("run");
+    dismiss();
+    draftOpsRef.current = [];
+    const selected = mixPresets.find((p) => p.id === selectedMixId);
+    setDraft({
+      mix: selected?.position
+        ? { position: selected.position, name: selected.name, presetId: selected.id }
+        : null,
+      saving: false,
+      before: {
+        musicSlots: scene.musicSlots,
+        presets: mixPresets,
+        favorites,
+        history,
+        selectedMixId,
+        mix: currentMix(),
+      },
+    });
+  }
+
+  function cancelDraft() {
+    if (!draft || !scene) return;
+    const { before } = draft;
+    settleMusicTimers("drop");
+    dismiss();
+    // Moves are taken back one by one, so a playing track goes home playing.
+    for (const op of draftOpsRef.current.toReversed()) {
+      if (op.kind === "swap") applyMusicSwap(op.from, op.to);
+    }
+    draftOpsRef.current = [];
+    setDraft(null);
+
+    setScene((prev) => (prev ? { ...prev, musicSlots: before.musicSlots } : prev));
+    setMixPresets(before.presets);
+    setFavorites(before.favorites);
+    for (const slot of before.musicSlots) {
+      const trackId = musicTrackId(slot.slotIndex);
+      if (getTrackSource(trackId) === slot.audioFileId && slot.audioFileId) {
+        setLoop(trackId, slot.loop);
       }
     }
+    restoreAfterCancel.current = before.mix;
+    setHistory(before.history);
+    setSelectedMixId(before.selectedMixId);
+  }
+
+  /**
+   * Levels and playing are put back a render later: moves that were undone have
+   * to have reached the state goToMix reads before it can tell which tracks are
+   * loaded where.
+   */
+  const restoreAfterCancel = useRef<MixSnapshot | null>(null);
+  useEffect(() => {
+    const mix = restoreAfterCancel.current;
+    if (!mix || draft) return;
+    restoreAfterCancel.current = null;
+    goToMix(mix);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per cancelled draft
+  }, [draft]);
+
+  async function saveDraft() {
+    if (!draft || draft.saving) return;
+    settleMusicTimers("run");
+    dismiss();
+    setDraft({ ...draft, saving: true });
+    const giveUp = (message: string) => {
+      // Still in Förbered, with what remains to send; Spara picks up from there.
+      if (draftRef.current) setDraft({ ...draftRef.current, saving: false });
+      notify(message, { tone: "danger" });
+    };
+
+    // In order, and each dropped only once it has landed.
+    while (draftOpsRef.current.length > 0) {
+      const op = draftOpsRef.current[0]!;
+      const result =
+        op.kind === "swap"
+          ? { ok: await queueMusicWrite(() => sendSwap(op.from, op.to)), error: undefined }
+          : await queueMusicWrite(() =>
+              sendMusicSlotPatch(op.slotIndex, { ...op.body }, swapCountRef.current)
+            );
+      if (!result.ok) {
+        return giveUp("Ändringarna kunde inte sparas. Försök igen.");
+      }
+      draftOpsRef.current.shift();
+    }
+
+    const mix = draftRef.current?.mix;
+    if (mix) {
+      const result = await sendMix(
+        { name: mix.name.trim() || "Namnlös mix", position: mix.position },
+        mix.presetId
+      );
+      if ("error" in result) return giveUp(result.error);
+      const { preset } = result;
+      setMixPresets((prev) =>
+        prev.some((p) => p.id === preset.id)
+          ? prev.map((p) => (p.id === preset.id ? preset : p))
+          : [...prev, preset]
+      );
+      // Known from here on, should the favourites below fail and Spara run again.
+      setDraft({ ...draftRef.current!, mix: { ...mix, presetId: preset.id } });
+      setSelectedMixId(preset.id);
+    }
+
+    if (favorites !== draft.before.favorites && !(await sendFavorites(favorites))) {
+      return giveUp("Favoriterna kunde inte sparas. Försök igen.");
+    }
+    setDraft(null);
+    notify(mix ? `${mix.name.trim() || "Namnlös mix"} sparades.` : "Ändringarna sparades.");
+  }
+
+  /** Refuses to leave while a draft would be lost. True when it is fine to go. */
+  function mayLeave(): boolean {
+    if (!draftRef.current) return true;
+    notify("Spara eller avbryt innan du lämnar scenen.");
+    return false;
+  }
+
+  function onLeave(event: MouseEvent) {
+    if (!mayLeave()) event.preventDefault();
+  }
+
+  const preparing = draft !== null;
+  useEffect(() => {
+    if (!preparing) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [preparing]);
+
+  /* ---- favourites ---- */
+
+  async function sendFavorites(rows: OneShotFavorite[]): Promise<boolean> {
+    const res = await fetch("/api/oneshot-favorites", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ favorites: rows }),
+    }).catch(() => null);
+    return res?.ok ?? false;
+  }
+
+  function setFavorite(position: number, pad: { setId: string; slotIndex: number } | null) {
+    const previous = favorites;
+    const next = favorites.filter((f) => f.position !== position);
+    if (pad) next.push({ position, ...pad });
+    setFavorites(next);
+    if (draftRef.current) return;
+    void sendFavorites(next).then((ok) => {
+      if (ok) return;
+      setFavorites(previous);
+      notify("Favoriten kunde inte sparas.", { tone: "danger" });
+    });
   }
 
   function handleOneShotVolume(setId: string, slotIndex: number, volume: number) {
@@ -1054,6 +1461,21 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     if (!res?.ok) setScene((prev) => (prev ? { ...prev, name: previous } : prev));
   }
 
+  function setOneShotIcon(setId: string, slotIndex: number, icon: string | null) {
+    const previous = findOneShotSlot(oneShotSets, setId, slotIndex)?.icon ?? null;
+    const apply = (value: string | null) =>
+      setOneShotSets((prev) => {
+        const slot = findOneShotSlot(prev, setId, slotIndex);
+        return slot ? replaceOneShotSlot(prev, { ...slot, icon: value }) : prev;
+      });
+    apply(icon);
+    persist(
+      () => patchOneShotSlot(setId, slotIndex, { icon }),
+      () => apply(previous),
+      "Symbolen kunde inte sparas."
+    );
+  }
+
   /** Moves the scene between campaigns, which is what its tab bar follows. */
   async function setSceneCampaign(campaignId: string | null) {
     const previous = scene?.campaignId;
@@ -1079,20 +1501,8 @@ export function SceneClient({ sceneId }: SceneClientProps) {
   function resetAudio() {
     if (!scene) return;
 
-    // Only what the engine actually holds: it throws on an unknown track, and
-    // most slots in a scene are empty or not loaded yet.
-    for (const slot of scene.musicSlots) {
-      const trackId = musicTrackId(slot.slotIndex);
-      if (tracks[trackId]) stop(trackId);
-    }
-    // Every set, not just the one on screen: a looping pad left running in
-    // another set is exactly what "Återställ ljud" is for.
-    for (const set of oneShotSets) {
-      for (const slot of set.slots) {
-        const trackId = oneshotTrackId(set.id, slot.slotIndex);
-        if (oneShots[trackId]) stopOneShot(trackId);
-      }
-    }
+    stopEverything();
+    setSelectedMixId(null);
 
     setMasterVolume(DEFAULT_BUS_VOLUME);
     for (const groupId of ["left", "right", ONESHOT_GROUP_ID]) {
@@ -1143,26 +1553,17 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     );
   }
 
-  /**
-   * Switching group switches the bank: the tabs narrow, and unless the set
-   * already showing lives in the group being opened, the first of its sets
-   * takes over the grid. "Alla grupper" only widens the row and leaves the
-   * showing set alone.
-   */
-  function selectGroup(groupKey: string | null) {
-    setGroupFilter(groupKey);
-    if (groupKey === null) return;
-    if (activeSet && groupKeyOf(activeSet) === groupKey) return;
-    const firstInGroup = oneShotSets.find((set) => groupKeyOf(set) === groupKey);
-    if (firstInGroup) setStoredSetId(firstInGroup.id);
+  function selectSet(setId: string | null) {
+    setStoredSetId(setId);
+    setPage(0);
+    setShowFavorites(false);
   }
 
   async function createOneShotSet() {
     setCreatingSet(true);
     try {
-      // A set made while a group is showing joins it — that is where the user
-      // is looking, and an ungrouped set would land outside the current tabs.
-      const groupName = groupFilter && groupFilter !== UNGROUPED ? groupFilter : null;
+      // Beside the one it was made from, which is where the user is looking.
+      const groupName = activeSet?.groupName ?? null;
       const res = await fetch("/api/oneshot-sets", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1176,7 +1577,8 @@ export function SceneClient({ sceneId }: SceneClientProps) {
       const { set }: { set: OneShotSet } = await res.json();
       setOneShotSets((prev) => [...prev, set]);
       // A new, empty set is only worth making if you land in it.
-      setStoredSetId(set.id);
+      selectSet(set.id);
+      setSheet({ kind: "set" });
     } catch {
       notify("Kunde inte skapa setet", { tone: "danger" });
     } finally {
@@ -1211,11 +1613,6 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     const apply = (value: string | null) =>
       setOneShotSets((prev) => prev.map((s) => (s.id === setId ? { ...s, groupName: value } : s)));
     apply(groupName);
-    // The switcher follows the set that just moved, so the grid it is showing
-    // stays in the tab row rather than being filtered out from under itself.
-    if (groupFilter !== null && setId === activeSet?.id) {
-      setGroupFilter(groupName ?? UNGROUPED);
-    }
     persist(
       async () => {
         const res = await fetch(`/api/oneshot-sets/${setId}`, {
@@ -1253,584 +1650,700 @@ export function SceneClient({ sceneId }: SceneClientProps) {
       return;
     }
     setOneShotSets((prev) => prev.filter((s) => s.id !== setId));
-    if (storedSetId === setId) setStoredSetId(null);
-  }
-
-  function applyMixPreset(preset: MixPreset) {
-    setMasterVolume(preset.masterVolume);
-    for (const [groupId, volume] of Object.entries(preset.groupVolumes)) {
-      setGroupVolume(groupId, volume);
-    }
-    for (const [slotIndexRaw, volume] of Object.entries(preset.slotVolumes)) {
-      handleMusicVolume(Number(slotIndexRaw), volume);
-    }
-  }
-
-  /** Resolves to an error message for the caller to show, or null on success. */
-  async function saveMixPreset(name: string): Promise<string | null> {
-    const trimmedName = name.trim();
-    if (!trimmedName || !scene) return "Mixen behöver ett namn";
-    try {
-      const groupVolumes = Object.fromEntries(
-        musicColumns.map((column) => [column.id, groups[column.id]?.volume ?? 1])
-      );
-      const slotVolumes = Object.fromEntries(
-        scene.musicSlots
-          .filter((s) => s.audioFileId)
-          .map((s) => [
-            String(s.slotIndex),
-            tracks[musicTrackId(s.slotIndex)]?.volume ?? s.volume,
-          ])
-      );
-      const res = await fetch(`/api/scenes/${sceneId}/mix-presets`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: trimmedName, masterVolume, groupVolumes, slotVolumes }),
-      });
-      if (!res.ok) {
-        const body = await res.json().catch(() => null);
-        throw new Error(body?.error ?? "Kunde inte spara mixen");
-      }
-      const { preset } = await res.json();
-      setMixPresets((prev) => [...prev, preset]);
-      return null;
-    } catch (err) {
-      return err instanceof Error ? err.message : "Kunde inte spara mixen";
-    }
+    // The server drops favourites that pointed into it.
+    setFavorites((prev) => prev.filter((f) => f.setId !== setId));
+    setSheet(null);
+    if (storedSetId === setId) selectSet(null);
   }
 
   async function deleteMixPreset(presetId: string) {
-    setDeletingPresetId(presetId);
-    try {
-      const res = await fetch(`/api/scenes/${sceneId}/mix-presets/${presetId}`, {
-        method: "DELETE",
-      });
-      if (!res.ok) return;
-      setMixPresets((prev) => prev.filter((p) => p.id !== presetId));
-    } finally {
-      setDeletingPresetId(null);
-    }
+    const res = await fetch(`/api/scenes/${sceneId}/mix-presets/${presetId}`, {
+      method: "DELETE",
+    }).catch(() => null);
+    if (!res?.ok) return notify("Mixen kunde inte tas bort.", { tone: "danger" });
+    setMixPresets((prev) => prev.filter((p) => p.id !== presetId));
+    if (selectedMixId === presetId) setSelectedMixId(null);
   }
 
-  if (loading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center">
-        <p className="text-sm text-muted-foreground">Laddar scen…</p>
-      </div>
-    );
-  }
-
-  if (notFound) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-3">
-        <p className="text-sm text-muted-foreground">Scenen hittades inte.</p>
-        <Link href="/scenes" className="focus-ring rounded-sm text-sm text-ember-400 hover:text-ember-300">
-          Tillbaka till scener
-        </Link>
-      </div>
-    );
-  }
-
-  if (loadError || !scene) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-3">
-        <p className="text-sm text-danger-foreground">{loadError ?? "Kunde inte ladda scenen"}</p>
-        <button
-          type="button"
-          onClick={() => {
-            setLoading(true);
-            void fetchAll();
-          }}
-          className="focus-ring rounded-sm text-sm text-ember-400 hover:text-ember-300"
-        >
-          Försök igen
-        </button>
-      </div>
-    );
-  }
-
-  const loadedMusicTrackIds = scene.musicSlots.filter(
-    (s) => musicLoadState[s.slotIndex]?.status === "loaded"
-  );
-  const anyMusicPlaying = loadedMusicTrackIds.some(
-    (s) => tracks[musicTrackId(s.slotIndex)]?.isPlaying
-  );
-  const transportStatus =
-    loadedMusicTrackIds.length === 0 ? "Inga spår laddade" : anyMusicPlaying ? "Spelar" : "Pausad";
-
-  const activeSetSlots = activeSet?.slots ?? [];
-  const filledOneShots = activeSetSlots.filter((s) => s.audioFileId);
-  const firstFreeOneShot = activeSetSlots.find((s) => !s.audioFileId);
-  // Collapsed, the grid shows what is filled plus one way in — twenty dashed
-  // rectangles is a lot of nothing to look at on a scene with three sounds.
-  const visibleOneShots = showEmptyPads
-    ? activeSetSlots
-    : [...filledOneShots, ...(firstFreeOneShot ? [firstFreeOneShot] : [])];
-  // Named for what they are rather than where they sit: below `sm` the two
-  // columns stack, at which point "the left one" is describing nothing.
-  const musicColumns = [
-    {
-      id: "left",
-      label: "Musikbuss A",
-      slots: scene.musicSlots.slice(0, MUSIC_COLUMN_SIZE),
+  const trackActions = useStableActions({
+    toggle: toggleMusic,
+    retry: (slotIndex: number) => void retryMusic(slotIndex),
+    open: (slotIndex: number) => setSheet({ kind: "track", slotIndex }),
+    add: (slotIndex: number) => setSheet({ kind: "addTrack", slotIndex }),
+    levelLive: (slotIndex: number, volume: number) => {
+      const trackId = musicTrackId(slotIndex);
+      if (tracks[trackId]) setVolume(trackId, volume, true);
     },
-    { id: "right", label: "Musikbuss B", slots: scene.musicSlots.slice(MUSIC_COLUMN_SIZE) },
-  ];
+    level: (slotIndex: number, volume: number) => {
+      setSelectedMixId(null);
+      handleMusicVolume(slotIndex, volume);
+    },
+    dragStart: slotDrag.start,
+    nudge: nudgeMusicSlot,
+  });
 
-  function renderMusicColumn(column: { id: string; label: string; slots: MusicSlot[] }) {
-    const allLooping = column.slots.length > 0 && column.slots.every((s) => s.loop);
-    const busVolume = groups[column.id]?.volume ?? 1;
-    const isCollapsed = collapsedColumns[column.id] ?? false;
+  const padActions = useStableActions({
+    press: (setId: string, slotIndex: number) => {
+      const trackId = oneshotTrackId(setId, slotIndex);
+      const pad = oneShots[trackId];
+      if (!pad) return;
+      if (pad.activeCount > 0 && (pad.loop || pad.duration > LONG_PAD_SECONDS)) {
+        stopOneShot(trackId);
+      } else triggerOneShot(trackId);
+    },
+    retry: (setId: string, slotIndex: number) => {
+      const slot = findOneShotSlot(oneShotSets, setId, slotIndex);
+      if (!slot?.audioFileId) return;
+      void loadOneshotAudio(setId, slotIndex, slot.audioFileId, slot.volume, slot.loop);
+    },
+  });
 
+  const shortcuts = useStableActions({
+    key: (event: KeyboardEvent) => {
+      if (!scene || sheet || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("input[type=text], input[type=number], select, textarea, dialog")) return;
+      if (event.key === " ") {
+        // On a button the space bar already means "press this".
+        if (target?.closest("button, a")) return;
+        event.preventDefault();
+        togglePlayback();
+      } else if (event.key === "?") {
+        event.preventDefault();
+        setSheet({ kind: "tools" });
+      } else if (/^[1-5]$/.test(event.key)) {
+        const preset = mixPresets.find((p) => p.position === Number(event.key));
+        if (preset) applyPreset(preset);
+      }
+    },
+  });
+  useEffect(() => {
+    window.addEventListener("keydown", shortcuts.key);
+    return () => window.removeEventListener("keydown", shortcuts.key);
+  }, [shortcuts]);
+
+  const favoriteScenes = nav.scenes.filter(
+    (s) => s.favorite && (activeCampaignId === null || s.campaignId === activeCampaignId)
+  );
+  const sceneName = scene?.name ?? nav.scenes.find((s) => s.id === sceneId)?.name ?? "";
+  // The scene being shown always has a tab, a favourite or not.
+  const tabs = favoriteScenes.some((s) => s.id === sceneId)
+    ? favoriteScenes.map((s) => (s.id === sceneId ? { ...s, name: sceneName } : s))
+    : sceneName
+      ? [
+          { id: sceneId, name: sceneName, favorite: false, campaignId: sceneCampaignId ?? null },
+          ...favoriteScenes,
+        ]
+      : favoriteScenes;
+  const closeSheet = () => setSheet(null);
+
+  const header = (
+    <PlayerHeader
+      sceneId={sceneId}
+      sceneName={sceneName}
+      tabs={tabs}
+      campaignName={nav.campaigns.find((c) => c.id === activeCampaignId)?.name ?? "Alla kampanjer"}
+      preparing={preparing}
+      saving={draft?.saving ?? false}
+      onPrepare={scene ? () => (draft ? void saveDraft() : startDraft()) : undefined}
+      onOpenScenes={() => setSheet({ kind: "scenes" })}
+      onOpenHelp={scene ? () => setSheet({ kind: "tools" }) : undefined}
+      onLeave={onLeave}
+    />
+  );
+
+  const scenesSheet = sheet?.kind === "scenes" && (
+    <ScenesSheet
+      campaigns={nav.campaigns}
+      activeCampaignId={activeCampaignId}
+      onSelectCampaign={(campaignId) => {
+        setActiveCampaignId(campaignId);
+        writeActiveCampaignId(campaignId);
+      }}
+      scenes={nav.scenes}
+      sceneId={sceneId}
+      onOpenScene={(path) => {
+        closeSheet();
+        if (mayLeave()) router.push(path);
+      }}
+      onClose={closeSheet}
+    />
+  );
+
+  if (!scene) {
     return (
-      <div key={column.id} className="flex min-w-0 flex-col gap-3">
-        <div className="flex items-center gap-2 px-1">
-          <h3 className="sr-only">{column.label}</h3>
-          <SpeakerOnIcon className="h-3.5 w-3.5 flex-none text-muted-foreground" />
-          <VolumeSlider
-            value={busVolume}
-            onChange={(v) => setGroupVolume(column.id, v)}
-            className="w-full"
-            aria-label={`Bussvolym för ${column.label}`}
-          />
-          <Tooltip label={allLooping ? "Loop på" : "Loop av"} align="end" className="flex-none">
-            <button
-              type="button"
-              onClick={() => toggleColumnLoop(column.slots.map((s) => s.slotIndex))}
-              aria-pressed={allLooping}
-              aria-label={
-                allLooping
-                  ? `Stäng av loop för ${column.label}`
-                  : `Loopa ${column.label}`
-              }
-              className={`focus-ring flex h-7 w-7 flex-none items-center justify-center rounded-md transition ${
-                allLooping
-                  ? "text-ember-300"
-                  : "text-muted-foreground hover:text-ember-300"
-              }`}
-            >
-              <LoopIcon className="h-4 w-4" />
-            </button>
-          </Tooltip>
-          <Tooltip label={isCollapsed ? "Visa kolumn" : "Dölj kolumn"} align="end" className="flex-none">
-            <button
-              type="button"
-              onClick={() =>
-                setCollapsedColumns((prev) => ({ ...prev, [column.id]: !isCollapsed }))
-              }
-              aria-expanded={!isCollapsed}
-              aria-label={isCollapsed ? `Visa ${column.label}` : `Dölj ${column.label}`}
-              className="focus-ring flex h-7 w-7 flex-none items-center justify-center rounded-md text-muted-foreground transition hover:text-parchment-100"
-            >
-              <ChevronDownIcon className={`h-4 w-4 transition ${isCollapsed ? "" : "rotate-180"}`} />
-            </button>
-          </Tooltip>
-        </div>
-
-        {!isCollapsed && (
-          <div className="flex flex-col gap-3">
-            {column.slots.map((slot) => (
-              <div
-                key={slot.slotIndex}
-                {...{ [SLOT_ATTRIBUTE]: slot.slotIndex }}
-                className={`rounded-xl ${
-                  slotDrag.from === slot.slotIndex
-                    ? "relative z-30 opacity-90 shadow-lg"
-                    : slotDrag.over === slot.slotIndex
-                      ? "ring-2 ring-ember-400/70"
-                      : ""
-                }`}
+      <div className="ly-player">
+        {header}
+        <div className="ly-status" role="status">
+          {loading ? (
+            <p>Laddar scen…</p>
+          ) : notFound ? (
+            <>
+              <p>Scenen hittades inte.</p>
+              <Link href="/scenes" className="ly-row" style={{ width: "auto" }}>
+                <span>Tillbaka till scener</span>
+              </Link>
+            </>
+          ) : (
+            <>
+              <p>{loadError ?? "Kunde inte ladda scenen"}</p>
+              <button
+                type="button"
+                className="ly-row"
+                style={{ width: "auto" }}
+                onClick={() => {
+                  setLoading(true);
+                  void fetchAll();
+                }}
               >
-                <MusicSlotCard
-                  slot={slot}
-                  file={slot.audioFileId ? (audioFilesById.get(slot.audioFileId) ?? null) : null}
-                  libraryFiles={musicLibraryFiles}
-                  collections={collections}
-                  track={tracks[musicTrackId(slot.slotIndex)]}
-                  loadState={musicLoadState[slot.slotIndex] ?? { status: "idle" }}
-                  assigning={musicAssigning[slot.slotIndex] ?? false}
-                  assignError={musicSlotErrors[slot.slotIndex] ?? null}
-                  onAssign={(audioFileId) => void assignMusicSlot(slot.slotIndex, audioFileId)}
-                  onUploaded={addUploadedFile}
-                  onClear={() => void clearMusicSlot(slot.slotIndex)}
-                  onRetry={() => {
-                    if (slot.audioFileId)
-                      void loadMusicAudio(slot.slotIndex, slot.audioFileId, slot.volume, slot.loop);
-                  }}
-                  onPlay={() => startMusic(slot.slotIndex)}
-                  onPause={() => pauseMusic(slot.slotIndex)}
-                  onStop={() => stopMusic(slot.slotIndex)}
-                  onSeek={(position) => seek(musicTrackId(slot.slotIndex), position)}
-                  getPosition={getPosition}
-                  onVolumeChange={(volume) => handleMusicVolume(slot.slotIndex, volume)}
-                  onLoopChange={(loop) => handleMusicLoop(slot.slotIndex, loop)}
-                  onMuteChange={(muted) => handleMusicMute(slot.slotIndex, muted)}
-                  onRename={(name) => handleMusicName(slot.slotIndex, name)}
-                  movable={!isMusicSlotBusy(slot.slotIndex)}
-                  onDragStart={(event) => slotDrag.start(slot.slotIndex, event)}
-                  onNudge={(columns, rows) => nudgeMusicSlot(slot.slotIndex, columns, rows)}
-                />
-              </div>
-            ))}
-          </div>
-        )}
+                <Glyph name="RotateCw" size={18} />
+                <span>Försök igen</span>
+              </button>
+            </>
+          )}
+        </div>
+        {scenesSheet}
       </div>
     );
   }
 
-  const oneShotBusVolume = groups[ONESHOT_GROUP_ID]?.volume ?? 1;
+  const trackName = (slot: MusicSlot) => {
+    const file = slot.audioFileId ? audioFilesById.get(slot.audioFileId) : undefined;
+    return slot.name ?? (file ? stripExtension(file.filename) : "Okänd fil");
+  };
+  const filledSlots = scene.musicSlots.filter((s) => s.audioFileId);
+  const playingTracks: PlayingTrack[] = filledSlots
+    .filter((s) => isSounding(s.slotIndex))
+    .map((s) => ({
+      slotIndex: s.slotIndex,
+      trackId: musicTrackId(s.slotIndex),
+      fileId: s.audioFileId!,
+      name: trackName(s),
+      duration: tracks[musicTrackId(s.slotIndex)]!.duration,
+    }));
+  const buses = MUSIC_BUSES.map((bus, i) => {
+    const slots = scene.musicSlots.slice(i * MUSIC_COLUMN_SIZE, (i + 1) * MUSIC_COLUMN_SIZE);
+    return {
+      ...bus,
+      slots,
+      volume: groups[bus.id]?.volume ?? 1,
+      looping: slots.length > 0 && slots.every((s) => s.loop),
+    };
+  });
 
-  return (
-    <div className="mx-auto flex min-h-screen w-full max-w-[100rem] flex-col px-4 py-4 sm:px-6">
-      <AudioDebugPanel />
-      <header className="flex items-center gap-3">
-        <SceneTabs
-          currentSceneId={scene.id}
-          currentSceneName={scene.name}
-          currentSceneCampaignId={scene.campaignId}
-        />
+  const setSlots = activeSet?.slots ?? [];
+  // Counted to the last sound in use. Förbered adds the free slot after it, so
+  // there is somewhere to put the next one.
+  const lastFilled = setSlots.findLastIndex((s) => s.audioFileId);
+  const pageCount = Math.max(
+    1,
+    Math.ceil(Math.min(setSlots.length, lastFilled + (preparing ? 2 : 1)) / PADS_PER_PAGE)
+  );
+  const shownPage = Math.min(page, pageCount - 1);
+  const pagePads = setSlots.slice(shownPage * PADS_PER_PAGE, (shownPage + 1) * PADS_PER_PAGE);
+  const oneShotVolume = groups[ONESHOT_GROUP_ID]?.volume ?? 1;
 
-        <div className="flex flex-none items-center gap-2">
-          <Tooltip label="Ljudbibliotek" align="end">
-            <Link
-              href="/library"
-              aria-label="Ljudbibliotek"
-              className="focus-ring flex h-9 w-9 items-center justify-center rounded-lg border border-border-strong text-muted-foreground transition hover:border-ember-400/40 hover:text-ember-300"
-            >
-              <LibraryIcon className="h-4 w-4" />
-            </Link>
-          </Tooltip>
+  function renderPad(slot: OneShotSlot, onEdit?: () => void) {
+    const trackId = oneshotTrackId(slot.setId, slot.slotIndex);
+    const pad = oneShots[trackId];
+    const load = oneshotLoadState[trackId]?.status;
+    return (
+      <OneShotKey
+        key={trackId}
+        setId={slot.setId}
+        slotIndex={slot.slotIndex}
+        name={padName(slot, audioFilesById)}
+        icon={slot.icon}
+        loop={slot.loop}
+        lit={Boolean(
+          pad && pad.activeCount > 0 && (slot.loop || pad.duration > LONG_PAD_SECONDS)
+        )}
+        status={load === "loaded" ? "ready" : load === "error" ? "error" : "loading"}
+        actions={padActions}
+        onEdit={onEdit}
+      />
+    );
+  }
 
-          <Popover
-            panelClassName="w-80 max-w-[calc(100vw-2rem)]"
-            trigger={({ open, toggle }) => (
-              <Tooltip label="Ladda upp ljud" align="end">
-                <button
-                  type="button"
-                  onClick={toggle}
-                  aria-expanded={open}
-                  aria-label="Ladda upp ljud"
-                  className={`focus-ring flex h-9 w-9 items-center justify-center rounded-lg border transition ${
-                    open
-                      ? "border-ember-400/60 bg-ember-400/10 text-ember-300"
-                      : "border-border-strong text-muted-foreground hover:border-ember-400/40 hover:text-ember-300"
-                  }`}
-                >
-                  <UploadIcon className="h-4 w-4" />
-                </button>
-              </Tooltip>
-            )}
-          >
-            <AudioUploader
-              sceneId={sceneId}
-              oneShotSetId={activeSet?.id}
-              onUploaded={() => void fetchAll()}
-              onAssigned={() => void fetchAll()}
+  function revealTrack(slotIndex: number) {
+    setShownBus(musicGroupId(slotIndex) === "left" ? "left" : "right");
+    // After the bus has been switched, on a phone.
+    requestAnimationFrame(() =>
+      document
+        .querySelector(`[${SLOT_ATTRIBUTE}="${slotIndex}"]`)
+        ?.scrollIntoView({ block: "nearest" })
+    );
+  }
+
+  function renderSheet() {
+    if (!sheet || !scene) return null;
+    switch (sheet.kind) {
+      case "scenes":
+        return scenesSheet;
+      case "fade":
+        return (
+          <FadeSheet
+            options={[null, ...FADE_DURATIONS_MS]}
+            value={fadeDurationMs}
+            onChange={setFadeDurationMs}
+            onClose={closeSheet}
+          />
+        );
+      case "addTrack": {
+        const { slotIndex } = sheet;
+        return (
+          <Sheet title="Lägg till spår" onClose={closeSheet}>
+            <SoundPicker
+              category="music"
+              files={audioFiles}
+              collections={collections}
+              busy={musicAssigning[slotIndex] ?? false}
+              onUploaded={addUploadedFile}
+              onPick={(audioFileId) => {
+                void assignMusicSlot(slotIndex, audioFileId);
+                closeSheet();
+              }}
             />
-          </Popover>
-
-          <MixerMenu
-            fadeDurationsMs={FADE_DURATIONS_MS}
-            fadeDurationMs={fadeDurationMs}
-            onFadeDurationChange={setFadeDurationMs}
-            presets={mixPresets}
-            onApplyPreset={applyMixPreset}
-            onDeletePreset={(presetId) => void deleteMixPreset(presetId)}
-            deletingPresetId={deletingPresetId}
-            onSavePreset={saveMixPreset}
-            crossfadeOptions={loadedMusicTrackIds.map((s) => ({
-              slotIndex: s.slotIndex,
-              label: s.name ?? `Musikplats ${s.slotIndex}`,
+          </Sheet>
+        );
+      }
+      case "track": {
+        const { slotIndex } = sheet;
+        const slot = scene.musicSlots.find((s) => s.slotIndex === slotIndex);
+        if (!slot?.audioFileId) return null;
+        const trackId = musicTrackId(slotIndex);
+        const track = tracks[trackId];
+        const file = audioFilesById.get(slot.audioFileId);
+        const row = (slotIndex - 1) % MUSIC_COLUMN_SIZE;
+        const inA = slotIndex <= MUSIC_COLUMN_SIZE;
+        const moveTo = (target: number) => () => {
+          void swapMusicSlots(slotIndex, target);
+          setSheet({ kind: "track", slotIndex: target });
+        };
+        const across = inA ? slotIndex + MUSIC_COLUMN_SIZE : slotIndex - MUSIC_COLUMN_SIZE;
+        const can = (target: number) => canSwapMusicSlots(slotIndex, target);
+        return (
+          <TrackSheet
+            // Following a moved track must not keep the last slot's playhead.
+            key={slotIndex}
+            trackId={trackId}
+            name={trackName(slot)}
+            fallbackName={file ? stripExtension(file.filename) : "Okänd fil"}
+            ready={isLoaded(slotIndex) && Boolean(track)}
+            playing={isSounding(slotIndex)}
+            duration={track?.duration ?? 0}
+            loop={track?.loop ?? slot.loop}
+            muted={track?.muted ?? false}
+            getPosition={getPosition}
+            onSeek={(seconds) => seek(trackId, seconds)}
+            onPlayFromStart={() => {
+              seek(trackId, 0);
+              if (!isSounding(slotIndex)) toggleMusic(slotIndex);
+            }}
+            onStop={() => {
+              setSelectedMixId(null);
+              setPausedSlots((prev) => prev.filter((i) => i !== slotIndex));
+              stopMusic(slotIndex);
+            }}
+            onRename={(name) => {
+              if (name !== slot.name) handleMusicName(slotIndex, name);
+            }}
+            onLoop={(loop) => handleMusicLoop(slotIndex, loop)}
+            onMute={(muted) => handleMusicMute(slotIndex, muted)}
+            moves={[
+              { label: "Upp", run: row > 0 && can(slotIndex - 1) ? moveTo(slotIndex - 1) : null },
+              {
+                label: "Ner",
+                run:
+                  row < MUSIC_COLUMN_SIZE - 1 && can(slotIndex + 1) ? moveTo(slotIndex + 1) : null,
+              },
+              { label: `Till buss ${inA ? "B" : "A"}`, run: can(across) ? moveTo(across) : null },
+            ]}
+            onClear={() => {
+              void clearMusicSlot(slotIndex);
+              closeSheet();
+            }}
+            onClose={closeSheet}
+          />
+        );
+      }
+      case "saveMix":
+        return (
+          <SaveMixSheet position={sheet.position} onSave={saveNewMix} onClose={closeSheet} />
+        );
+      case "draftMix":
+        if (!draft) return null;
+        return (
+          <DraftMixSheet
+            keys={MIX_POSITIONS.map((position) => ({
+              position,
+              name: mixPresets.find((p) => p.position === position)?.name ?? null,
             }))}
+            mix={draft.mix}
+            onChoose={(position) => {
+              const preset = mixPresets.find((p) => p.position === position);
+              if (preset) applyPreset(preset);
+              else setDraft({ ...draft, mix: { position, name: "", presetId: null } });
+            }}
+            onRename={(name) => {
+              if (draft.mix) setDraft({ ...draft, mix: { ...draft.mix, name } });
+            }}
+            onClose={closeSheet}
+          />
+        );
+      case "sets":
+        return (
+          <SetsSheet
+            sets={oneShotSets}
+            activeSetId={activeSet?.id ?? null}
+            creating={creatingSet}
+            onSelect={selectSet}
+            onEdit={() => setSheet({ kind: "set" })}
+            onCreate={() => void createOneShotSet()}
+            onClose={closeSheet}
+          />
+        );
+      case "set":
+        if (!activeSet) return null;
+        return (
+          <SetEditorSheet
+            set={activeSet}
+            files={audioFilesById}
+            onOpenPad={(slotIndex) => setSheet({ kind: "pad", setId: activeSet.id, slotIndex })}
+            onRename={(name) => renameOneShotSet(activeSet.id, name)}
+            onGroup={(groupName) => setOneShotSetGroup(activeSet.id, groupName)}
+            onDelete={() => void deleteOneShotSet(activeSet.id)}
+            onClose={closeSheet}
+          />
+        );
+      case "pad": {
+        const { setId, slotIndex } = sheet;
+        const slot = findOneShotSlot(oneShotSets, setId, slotIndex);
+        if (!slot) return null;
+        const trackId = oneshotTrackId(setId, slotIndex);
+        return (
+          <PadSheet
+            key={trackId}
+            slot={slot}
+            files={audioFilesById}
+            libraryFiles={audioFiles}
+            collections={collections}
+            volume={oneShots[trackId]?.volume ?? slot.volume}
+            busy={oneshotAssigning[trackId] ?? false}
+            error={oneshotSlotErrors[trackId] ?? null}
+            ready={oneshotLoadState[trackId]?.status === "loaded"}
+            onAssign={(audioFileId) => void assignOneShotSlot(setId, slotIndex, audioFileId)}
+            onUploaded={addUploadedFile}
+            onPreview={() => padActions.press(setId, slotIndex)}
+            onVolumeLive={(volume) => {
+              if (oneShots[trackId]) setOneShotVolume(trackId, volume, true);
+            }}
+            onVolume={(volume) => handleOneShotVolume(setId, slotIndex, volume)}
+            onLoop={(loop) => handleOneShotLoop(setId, slotIndex, loop)}
+            onRename={(name) => handleOneShotName(setId, slotIndex, name)}
+            onIcon={(icon) => setOneShotIcon(setId, slotIndex, icon)}
+            onClear={() => void clearOneShotSlot(setId, slotIndex)}
+            onClose={() => setSheet({ kind: "set" })}
+          />
+        );
+      }
+      case "favorite":
+        return (
+          <FavoriteSheet
+            position={sheet.position}
+            sets={oneShotSets}
+            files={audioFilesById}
+            current={favorites.find((f) => f.position === sheet.position) ?? null}
+            onPick={(pad) => {
+              setFavorite(sheet.position, pad);
+              closeSheet();
+            }}
+            onClose={closeSheet}
+          />
+        );
+      case "tools":
+        return (
+          <ToolsSheet
+            sceneId={sceneId}
+            sceneName={scene.name}
+            sceneDescription={scene.description}
+            oneShotSetId={activeSet?.id}
+            preparing={preparing}
+            onUploaded={addUploadedFile}
+            onAssigned={() => void fetchAll()}
+            presets={mixPresets}
+            freePosition={
+              MIX_POSITIONS.find((i) => !mixPresets.some((p) => p.position === i)) ?? null
+            }
+            onApplyPreset={applyPreset}
+            onPlacePreset={(preset, position) => void placePreset(preset, position)}
+            onDeletePreset={(presetId) => void deleteMixPreset(presetId)}
+            crossfadeOptions={filledSlots
+              .filter((s) => isLoaded(s.slotIndex))
+              .map((s) => ({ slotIndex: s.slotIndex, label: trackName(s) }))}
             onCrossfade={(from, to, durationMs, curve) => {
+              setSelectedMixId(null);
               handOverFromPreviousScene();
               crossfade(musicTrackId(from), musicTrackId(to), durationMs, { curve });
             }}
-            sceneName={scene.name}
             onRenameScene={(name) => void renameScene(name)}
-            campaigns={campaigns}
+            campaigns={nav.campaigns}
             sceneCampaignId={scene.campaignId}
             onSceneCampaignChange={(campaignId) => void setSceneCampaign(campaignId)}
             onResetAudio={resetAudio}
             onDeleteScene={() => void deleteScene()}
             deletingScene={deletingScene}
+            onLeave={onLeave}
+            onClose={closeSheet}
           />
-        </div>
-      </header>
+        );
+    }
+  }
 
-      <div className="mt-6 text-center">
-        <h1 className="font-display text-xl font-medium tracking-wide text-parchment-100 sm:text-2xl">
-          {scene.name}
-        </h1>
-        {scene.description && (
-          <p className="mt-1 text-xs text-muted-foreground">{scene.description}</p>
-        )}
+  return (
+    <div className="ly-player">
+      <AudioDebugPanel />
+      <h1 className="sr-only">{scene.name}</h1>
+      {header}
+
+      <Transport
+        state={
+          playingTracks.length > 0 || queuedSlots.length > 0
+            ? "playing"
+            : pausedSlots.length > 0
+              ? "paused"
+              : "idle"
+        }
+        canPlay={filledSlots.length > 0}
+        onToggle={togglePlayback}
+        onStop={stopEverything}
+        master={masterVolume}
+        onMasterLive={(volume) => setMasterVolume(volume, true)}
+        onMaster={setMasterVolume}
+        fadeMs={fadeDurationMs}
+        onOpenFade={() => setSheet({ kind: "fade" })}
+      />
+
+      {draft ? (
+        <PrepareBar
+          mixName={draft.mix ? draft.mix.name || "Ny mix" : null}
+          onOpenMix={() => setSheet({ kind: "draftMix" })}
+          onCancel={cancelDraft}
+          saving={draft.saving}
+        />
+      ) : (
+        <QuickMixes
+          presets={mixPresets}
+          selectedId={selectedMixId}
+          onApply={applyPreset}
+          onSaveTo={(position) => setSheet({ kind: "saveMix", position })}
+          canUndo={history.length > 0}
+          onUndo={undoMix}
+        />
+      )}
+
+      <h2 className="sr-only">Musik</h2>
+      <div className="ly-band ly-buses">
+        <div className="ly-bus-tabs" role="group" aria-label="Buss som visas">
+          {MUSIC_BUSES.map((bus) => (
+            <button
+              key={bus.id}
+              type="button"
+              aria-pressed={shownBus === bus.id}
+              onClick={() => setShownBus(bus.id)}
+            >
+              Buss {bus.letter}
+            </button>
+          ))}
+        </div>
+        {buses.map((bus) => (
+          <div key={bus.id} className="ly-bus" data-shown={shownBus === bus.id}>
+            <h3 className="ly-cinzel">Musikbuss {bus.letter}</h3>
+            <Glyph name="Volume2" size={18} className="ly-volume-icon" />
+            <Fader
+              value={bus.volume}
+              onLive={(volume) => setGroupVolume(bus.id, volume, true)}
+              onCommit={(volume) => {
+                setSelectedMixId(null);
+                setGroupVolume(bus.id, volume);
+              }}
+              label={`Volym för musikbuss ${bus.letter}`}
+            />
+            <button
+              type="button"
+              className="ly-icon-button ly-loop"
+              aria-pressed={bus.looping}
+              aria-label={`Loopa musikbuss ${bus.letter}`}
+              title={bus.looping ? "Loop på" : "Loop av"}
+              onClick={() => toggleColumnLoop(bus.slots.map((s) => s.slotIndex))}
+            >
+              <Glyph name="Repeat" size={20} />
+            </button>
+          </div>
+        ))}
       </div>
 
-      {/* Below the artwork breakpoint the master controls need a home of their own,
-          since the centre column (and its orb) only exists from lg up. */}
-      <div
-        ref={mobileTransportRef}
-        className="mt-5 flex items-center gap-3 rounded-xl border border-border bg-surface px-3 py-2 lg:hidden"
-      >
-        <Tooltip
-          label={anyMusicPlaying ? "Pausa all musik" : "Spela all musik"}
-          className="flex-none"
-        >
+      <div ref={scrollerRef} className="ly-tracks">
+        <div className="ly-columns">
+          {buses.map((bus) =>
+            bus.slots.map((slot, row) => {
+              const { slotIndex, audioFileId } = slot;
+              const trackId = musicTrackId(slotIndex);
+              const track = tracks[trackId];
+              const load = musicLoadState[slotIndex]?.status;
+              const status: TrackStatus =
+                load === "error" || track?.failed
+                  ? "error"
+                  : load === "loaded" && track
+                    ? "ready"
+                    : "loading";
+              return (
+                <div
+                  key={slotIndex}
+                  {...{ [SLOT_ATTRIBUTE]: slotIndex }}
+                  className="ly-slot"
+                  style={{ gridRow: row + 1 }}
+                  data-shown={shownBus === bus.id}
+                  data-dragging={slotDrag.from === slotIndex}
+                  data-target={slotDrag.over === slotIndex}
+                >
+                  {audioFileId ? (
+                    <TrackCard
+                      slotIndex={slotIndex}
+                      trackId={trackId}
+                      fileId={audioFileId}
+                      name={trackName(slot)}
+                      status={status}
+                      playing={isSounding(slotIndex)}
+                      queued={queuedSlots.includes(slotIndex)}
+                      muted={track?.muted ?? false}
+                      duration={track?.duration ?? 0}
+                      volume={track?.volume ?? slot.volume}
+                      movable={preparing}
+                      getPosition={getPosition}
+                      actions={trackActions}
+                    />
+                  ) : (
+                    <EmptyTrack
+                      slotIndex={slotIndex}
+                      busy={musicAssigning[slotIndex] ?? false}
+                      error={musicSlotErrors[slotIndex] ?? null}
+                      onAdd={trackActions.add}
+                    />
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      <ElsewhereBar
+        playing={playingTracks}
+        scrollerRef={scrollerRef}
+        getPosition={getPosition}
+        onReveal={revealTrack}
+      />
+      <div className="ly-notice">
+        <NoticeBar notice={notice} onDismiss={dismiss} />
+      </div>
+
+      <section className="ly-dock" data-favorites={showFavorites} aria-label="One-shots">
+        <div className="ly-dock-head">
+          <h2 className="ly-cinzel">One-shots</h2>
           <button
             type="button"
-            onClick={toggleMasterPlayback}
-            disabled={loadedMusicTrackIds.length === 0}
-            aria-label={anyMusicPlaying ? "Pausa all musik" : "Spela all musik"}
-            className="focus-ring flex h-10 w-10 flex-none items-center justify-center rounded-full bg-gradient-to-b from-ember-400 to-ember-500 text-ink-950 shadow-glow-sm transition hover:shadow-glow disabled:cursor-not-allowed disabled:from-ink-700 disabled:to-ink-700 disabled:text-parchment-500/50 disabled:shadow-none"
+            className="ly-set-button ly-link"
+            onClick={() => setSheet({ kind: "sets" })}
+            aria-haspopup="dialog"
+            aria-label={`Ljudset: ${activeSet?.name ?? "inget"}`}
           >
-            {anyMusicPlaying ? (
-              <PauseIcon className="h-4 w-4" />
-            ) : (
-              <PlayIcon className="h-4 w-4 translate-x-0.5" />
-            )}
+            <span className="ly-truncate">{activeSet?.name ?? "Välj set"}</span>
+            <Glyph name="ChevronDown" size={16} />
           </button>
-        </Tooltip>
-        <span className="flex-none text-xs text-muted-foreground">{transportStatus}</span>
-        <SpeakerOnIcon className="ml-auto h-3.5 w-3.5 flex-none text-muted-foreground" />
-        <VolumeSlider
-          value={masterVolume}
-          onChange={setMasterVolume}
-          className="w-full max-w-[14rem]"
-          aria-label="Mastervolym"
-        />
-      </div>
-
-      {/* The desk is taller than any screen it runs on, and the master transport
-          lives at the top of it — so once it scrolls away, a compact stand-in
-          takes over rather than leaving the one-shots with no way to stop the
-          music. Fixed under the app header, which owns the top 56px. */}
-      <div
-        aria-hidden={!transportOffscreen}
-        inert={!transportOffscreen}
-        className={`fixed inset-x-0 top-14 z-30 px-4 transition-opacity duration-200 sm:px-6 ${
-          transportOffscreen ? "opacity-100" : "pointer-events-none opacity-0"
-        }`}
-      >
-        <div className="mx-auto flex w-full max-w-[100rem] items-center gap-3 rounded-xl border border-border bg-surface/95 px-3 py-2 shadow-lg backdrop-blur">
-          <Tooltip
-            label={anyMusicPlaying ? "Pausa all musik" : "Spela all musik"}
-            placement="bottom"
-            align="start"
-            className="flex-none"
-          >
-            <button
-              type="button"
-              onClick={toggleMasterPlayback}
-              disabled={loadedMusicTrackIds.length === 0}
-              aria-label={anyMusicPlaying ? "Pausa all musik" : "Spela all musik"}
-              className="focus-ring flex h-9 w-9 flex-none items-center justify-center rounded-full bg-gradient-to-b from-ember-400 to-ember-500 text-ink-950 shadow-glow-sm transition hover:shadow-glow disabled:cursor-not-allowed disabled:from-ink-700 disabled:to-ink-700 disabled:text-parchment-500/50 disabled:shadow-none"
-            >
-              {anyMusicPlaying ? (
-                <PauseIcon className="h-4 w-4" />
-              ) : (
-                <PlayIcon className="h-4 w-4 translate-x-0.5" />
-              )}
-            </button>
-          </Tooltip>
-          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-            <span className="text-parchment-200">{scene.name}</span>
-            <span className="mx-1.5">·</span>
-            {transportStatus}
-          </span>
-          <SpeakerOnIcon className="h-3.5 w-3.5 flex-none text-muted-foreground" />
-          <VolumeSlider
-            value={masterVolume}
-            onChange={setMasterVolume}
-            className="w-full max-w-[10rem] flex-none"
-            aria-label="Mastervolym"
-          />
-        </div>
-      </div>
-
-      {/* Two slot columns from tablet width up (iPad portrait is 768–834px). The
-          centre column is desktop-only: on a tablet that width is worth more to
-          the slots than to the artwork. */}
-      {/* The music half of the desk carries no visible heading — the two bus
-          faders are self-evident on screen — but without one there is no way
-          to find it, or tell it from the one-shots, by structure alone. */}
-      <h2 className="sr-only">Musik</h2>
-
-      <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,16rem)_minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_minmax(0,20rem)_minmax(0,1fr)]">
-        {renderMusicColumn(musicColumns[0])}
-
-        <div className="hidden flex-col items-center gap-4 lg:flex">
-          <div className="flex w-full items-center gap-2 px-1">
-            <SpeakerOnIcon className="h-3.5 w-3.5 flex-none text-muted-foreground" />
-            <VolumeSlider
-              value={masterVolume}
-              onChange={setMasterVolume}
-              className="w-full"
-              aria-label="Mastervolym"
-            />
-          </div>
-
-          <SceneArtwork sceneId={scene.id} active={anyMusicPlaying} className="max-w-[18rem]" />
-
-          <div className="flex flex-col items-center gap-2">
-            <Tooltip label={anyMusicPlaying ? "Pausa all musik" : "Spela all musik"}>
+          {pageCount > 1 && (
+            <div className="ly-pager" role="group" aria-label="Sida i ljudsetet">
               <button
                 type="button"
-                onClick={toggleMasterPlayback}
-                disabled={loadedMusicTrackIds.length === 0}
-                aria-label={anyMusicPlaying ? "Pausa all musik" : "Spela all musik"}
-                className="focus-ring flex h-12 w-12 items-center justify-center rounded-full bg-gradient-to-b from-ember-400 to-ember-500 text-ink-950 shadow-glow-sm transition hover:shadow-glow disabled:cursor-not-allowed disabled:from-ink-700 disabled:to-ink-700 disabled:text-parchment-500/50 disabled:shadow-none"
+                className="ly-icon-button"
+                disabled={shownPage === 0}
+                onClick={() => setPage(shownPage - 1)}
+                aria-label="Föregående sida"
               >
-                {anyMusicPlaying ? (
-                  <PauseIcon className="h-5 w-5" />
-                ) : (
-                  <PlayIcon className="h-5 w-5 translate-x-0.5" />
-                )}
+                <Glyph name="ChevronLeft" size={18} />
               </button>
-            </Tooltip>
-            <p className="text-xs text-muted-foreground">{transportStatus}</p>
-          </div>
-          <div ref={deskTransportRef} aria-hidden="true" />
-        </div>
-
-        {renderMusicColumn(musicColumns[1])}
-      </div>
-
-      <section className="mt-10 border-t border-border pt-5">
-        <div className="flex flex-wrap items-center gap-4">
-          <h2 className="flex-none font-display text-lg font-medium tracking-wide text-parchment-100">
-            One-shots
-          </h2>
-          <span className="flex-none font-mono text-xs text-muted-foreground">
-            {filledOneShots.length}/{activeSetSlots.length}
-          </span>
-
-          <div className="flex min-w-0 flex-1 items-center justify-center gap-2 sm:max-w-xs">
-            <SpeakerOnIcon className="h-3.5 w-3.5 flex-none text-muted-foreground" />
-            <VolumeSlider
-              value={oneShotBusVolume}
-              onChange={(v) => setGroupVolume(ONESHOT_GROUP_ID, v)}
-              className="w-full"
-              aria-label="Volym för alla one-shots"
+              <span aria-live="polite">
+                {shownPage + 1}/{pageCount}
+              </span>
+              <button
+                type="button"
+                className="ly-icon-button"
+                onClick={() => setPage((shownPage + 1) % pageCount)}
+                aria-label="Nästa sida"
+              >
+                <Glyph name="ChevronRight" size={18} />
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            className="ly-icon-button ly-star"
+            aria-pressed={showFavorites}
+            aria-label="Visa favoriter"
+            onClick={() => setShowFavorites(!showFavorites)}
+          >
+            <Glyph name="Star" size={20} filled={showFavorites} />
+          </button>
+          <div className="ly-effects-fader">
+            <Glyph name="Volume2" size={20} className="ly-volume-icon" />
+            <Fader
+              value={oneShotVolume}
+              onLive={(volume) => setGroupVolume(ONESHOT_GROUP_ID, volume, true)}
+              onCommit={(volume) => setGroupVolume(ONESHOT_GROUP_ID, volume)}
+              label="Volym för alla one-shots"
+              showPercent
             />
           </div>
-
-          <div className="flex flex-none items-center gap-2">
-            {/* Always offered, even on an empty scene: with the grid collapsed
-                to a single "+" there has to be a visible way to see the rest. */}
-            <button
-              type="button"
-              onClick={() => setShowEmptyPads(!showEmptyPads)}
-              aria-pressed={showEmptyPads}
-              className="focus-ring rounded-md px-2 py-1 text-xs text-muted-foreground transition hover:text-ember-300"
-            >
-              {showEmptyPads ? "Dölj tomma platser" : "Visa alla platser"}
-            </button>
-            <Tooltip label="Ljudbibliotek" align="end">
-              <Link
-                href="/library"
-                aria-label="Ljudbibliotek"
-                className="focus-ring flex h-9 w-9 items-center justify-center rounded-lg border border-border-strong text-muted-foreground transition hover:border-ember-400/40 hover:text-ember-300"
-              >
-                <LibraryIcon className="h-4 w-4" />
-              </Link>
-            </Tooltip>
-            <Popover
-              panelClassName="w-80 max-w-[calc(100vw-2rem)]"
-              trigger={({ open, toggle }) => (
-                <Tooltip label="Ladda upp one-shot" align="end">
-                  <button
-                    type="button"
-                    onClick={toggle}
-                    aria-expanded={open}
-                    aria-label="Ladda upp one-shot"
-                    className={`focus-ring flex h-9 w-9 items-center justify-center rounded-lg border transition ${
-                      open
-                        ? "border-ember-400/60 bg-ember-400/10 text-ember-300"
-                        : "border-border-strong text-muted-foreground hover:border-ember-400/40 hover:text-ember-300"
-                    }`}
-                  >
-                    <UploadIcon className="h-4 w-4" />
-                  </button>
-                </Tooltip>
-              )}
-            >
-              <AudioUploader
-                category="oneshot"
-                sceneId={sceneId}
-                oneShotSetId={activeSet?.id}
-                onUploaded={() => void fetchAll()}
-                onAssigned={() => void fetchAll()}
-              />
-            </Popover>
-          </div>
         </div>
 
-        <div className="mt-4 flex items-center gap-2">
-          <OneShotSetTabs
-            sets={oneShotSets}
-            activeSetId={activeSet?.id ?? null}
-            groupFilter={groupFilter}
-            onSelectGroup={selectGroup}
-            onSelect={setStoredSetId}
-            onCreate={() => void createOneShotSet()}
-            onRename={renameOneShotSet}
-            onGroupChange={setOneShotSetGroup}
-            onDelete={(setId) => void deleteOneShotSet(setId)}
-            creating={creatingSet}
-          />
+        <div className="ly-keys" data-row="set">
+          {activeSet
+            ? pagePads.map((slot) =>
+                slot.audioFileId ? (
+                  renderPad(slot)
+                ) : (
+                  <EmptyKey
+                    key={slot.slotIndex}
+                    label={`Lägg till effekt på plats ${slot.slotIndex}`}
+                    onClick={() =>
+                      setSheet({ kind: "pad", setId: slot.setId, slotIndex: slot.slotIndex })
+                    }
+                  />
+                )
+              )
+            : !loading && <EmptyKey label="Skapa ett ljudset" onClick={() => void createOneShotSet()} />}
         </div>
 
-        {!activeSet && (
-          <p className="mt-4 rounded-lg border border-dashed border-border-strong px-4 py-6 text-center text-sm text-muted-foreground">
-            Inga one-shot-set än. Ett set är en bank med pads som vilken scen som
-            helst kan visa — skapa det första med <span className="text-parchment-200">+</span>.
-          </p>
-        )}
-
-        <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-10">
-          {visibleOneShots.map((slot) => {
-            const trackId = oneshotTrackId(slot.setId, slot.slotIndex);
-            return (
-              <OneShotPad
-                key={trackId}
-                slot={slot}
-                file={slot.audioFileId ? (audioFilesById.get(slot.audioFileId) ?? null) : null}
-                libraryFiles={oneshotLibraryFiles}
-                collections={collections}
-                oneShot={oneShots[trackId]}
-                loadState={oneshotLoadState[trackId] ?? { status: "idle" }}
-                assigning={oneshotAssigning[trackId] ?? false}
-                assignError={oneshotSlotErrors[trackId] ?? null}
-                onAssign={(audioFileId) =>
-                  void assignOneShotSlot(slot.setId, slot.slotIndex, audioFileId)
-                }
-                onUploaded={addUploadedFile}
-                onClear={() => void clearOneShotSlot(slot.setId, slot.slotIndex)}
-                onRetry={() => {
-                  if (slot.audioFileId)
-                    void loadOneshotAudio(
-                      slot.setId,
-                      slot.slotIndex,
-                      slot.audioFileId,
-                      slot.volume,
-                      slot.loop
-                    );
-                }}
-                onTrigger={() => triggerOneShot(trackId)}
-                onStop={() => stopOneShot(trackId)}
-                onVolumeChange={(volume) =>
-                  handleOneShotVolume(slot.setId, slot.slotIndex, volume)
-                }
-                onLoopChange={(loop) => handleOneShotLoop(slot.setId, slot.slotIndex, loop)}
-                onRename={(name) => handleOneShotName(slot.setId, slot.slotIndex, name)}
-              />
+        <h3 className="ly-favorites-head">
+          <Glyph name="Star" size={18} />
+          Favoriter
+        </h3>
+        <div className="ly-keys" data-row="favorites">
+          {FAVORITE_POSITIONS.map((position) => {
+            const favorite = favorites.find((f) => f.position === position);
+            const slot =
+              favorite && findOneShotSlot(oneShotSets, favorite.setId, favorite.slotIndex);
+            const choose = () => setSheet({ kind: "favorite", position });
+            return slot?.audioFileId ? (
+              renderPad(slot, preparing ? choose : undefined)
+            ) : (
+              <EmptyKey key={position} label={`Välj favorit ${position}`} onClick={choose} />
             );
           })}
         </div>
       </section>
 
-      <NoticeBar notice={notice} onDismiss={dismiss} />
+      {renderSheet()}
     </div>
   );
 }

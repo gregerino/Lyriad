@@ -5,6 +5,7 @@ export type {
   EngineState,
   FadeCurve,
   GroupState,
+  MixTrack,
   RenewUrl,
 } from "./AudioEngine";
 export { useAudioEngine } from "./useAudioEngine";

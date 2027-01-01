@@ -1,55 +1,56 @@
 @import "tailwindcss";
+@import "./player.css";
 
 /*
  * Lyriad design system
- * Dark, atmospheric, "handcrafted but polished" — stone and parchment as an
- * idea, not a literal texture. Cool near-black base (a hint of deep blue),
- * warm gold/copper/ember accents for anything interactive.
+ * "Studio med djup": dark walnut lit from the upper left, warm ivory text, and
+ * brass for anything interactive. The desk's own materials — raised cards, sunk
+ * faders, metal keys — live in player.css and build on the tokens here.
  */
 
 @theme {
-  /* ---- ink: the near-black base scale, cool blue undertone ---- */
-  --color-ink-50: #eef0f5;
-  --color-ink-100: #dbdee7;
-  --color-ink-200: #b6bccd;
-  --color-ink-300: #8a90a8;
-  --color-ink-400: #656b85;
-  --color-ink-500: #4b4f66;
-  --color-ink-600: #383b4d;
-  --color-ink-700: #262838;
-  --color-ink-800: #191a26;
-  --color-ink-850: #14151f;
-  --color-ink-900: #0f1018;
-  --color-ink-950: #090a10;
+  /* ---- ink: walnut, from pale wood down to the page itself ---- */
+  --color-ink-50: #fff8ea;
+  --color-ink-100: #f3dfc0;
+  --color-ink-200: #d8bd97;
+  --color-ink-300: #b5946a;
+  --color-ink-400: #8c6637;
+  --color-ink-500: #7a5738;
+  --color-ink-600: #64452d;
+  --color-ink-700: #4a3220;
+  --color-ink-800: #302116;
+  --color-ink-850: #2b1a10;
+  --color-ink-900: #271910;
+  --color-ink-950: #1e120c;
 
-  /* ---- ember: gold -> copper -> glowing orange, the warm accent scale ---- */
-  --color-ember-50: #fdf3e1;
-  --color-ember-100: #fbe4bb;
-  --color-ember-200: #f7c988;
-  --color-ember-300: #f2ab57;
-  --color-ember-400: #ec8a3a;
-  --color-ember-500: #d97128;
-  --color-ember-600: #b85a20;
-  --color-ember-700: #8f461d;
-  --color-ember-800: #6b371c;
-  --color-ember-900: #4a2717;
-  --color-ember-950: #2a150d;
+  /* ---- ember: brass, from the light on its edge down to its shadow ---- */
+  --color-ember-50: #fff7de;
+  --color-ember-100: #fff0bb;
+  --color-ember-200: #ffe3a3;
+  --color-ember-300: #ffd986;
+  --color-ember-400: #ecbf72;
+  --color-ember-500: #d39f4c;
+  --color-ember-600: #b67a37;
+  --color-ember-700: #89511b;
+  --color-ember-800: #6b3f1a;
+  --color-ember-900: #4a2b14;
+  --color-ember-950: #2a180c;
 
-  /* ---- parchment: warm off-white/tan scale, used for text ---- */
-  --color-parchment-50: #f8f2e6;
-  --color-parchment-100: #f0e7d4;
-  --color-parchment-200: #e2d5b8;
-  --color-parchment-300: #ccbc99;
-  --color-parchment-400: #a99b7d;
-  --color-parchment-500: #877a61;
-  --color-parchment-600: #675d49;
-  --color-parchment-700: #4a4234;
+  /* ---- parchment: ivory and sand, used for text ---- */
+  --color-parchment-50: #fff8ea;
+  --color-parchment-100: #fff0d6;
+  --color-parchment-200: #f3dfc0;
+  --color-parchment-300: #e1c7a2;
+  --color-parchment-400: #c5a783;
+  --color-parchment-500: #a98a66;
+  --color-parchment-600: #80664a;
+  --color-parchment-700: #5a452f;
 
   /* ---- wine: a narrow, muted accent reserved for danger/destructive states ---- */
-  --color-wine-300: #c9756f;
-  --color-wine-400: #b2544f;
-  --color-wine-500: #92352f;
-  --color-wine-600: #742620;
+  --color-wine-300: #eda193;
+  --color-wine-400: #dc8072;
+  --color-wine-500: #a8483c;
+  --color-wine-600: #7c2f26;
 
   /* ---- semantic aliases: build the rest of the UI against these ---- */
   --color-background: var(--color-ink-950);
@@ -72,10 +73,10 @@
 
   /* ---- radius: soft, slightly generous — not sharp, not pill-happy ---- */
   --radius-sm: 0.375rem;
-  --radius-md: 0.625rem;
-  --radius-lg: 1rem;
-  --radius-xl: 1.5rem;
-  --radius-2xl: 2rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.75rem;
+  --radius-2xl: 1rem;
 
   /* ---- shadows: warm-tinted, layered ambient + contact shadow instead of
      flat Material grey; a faint inner rim light stands in for a bevel. ---- */
@@ -92,17 +93,19 @@
   --shadow-inset: inset 0 2px 5px 0 rgb(2 2 2 / 55%);
 
   /* glow: for focus rings and "this is alive" interactive states */
-  --shadow-glow-sm: 0 0 0 1px rgb(236 138 58 / 55%), 0 0 12px -1px rgb(236 138 58 / 55%);
-  --shadow-glow: 0 0 0 1px rgb(236 138 58 / 60%), 0 0 24px -2px rgb(236 138 58 / 60%);
-  --shadow-glow-lg: 0 0 0 1px rgb(236 138 58 / 65%), 0 0 40px -2px rgb(236 138 58 / 65%);
+  --shadow-glow-sm: 0 0 0 1px rgb(236 191 114 / 55%), 0 0 12px -1px rgb(236 191 114 / 55%);
+  --shadow-glow: 0 0 0 1px rgb(236 191 114 / 60%), 0 0 24px -2px rgb(236 191 114 / 60%);
+  --shadow-glow-lg: 0 0 0 1px rgb(236 191 114 / 65%), 0 0 40px -2px rgb(236 191 114 / 65%);
 }
 
 /* Fonts come from next/font as runtime CSS variables on <html>, so they
    need `inline` to resolve correctly inside generated utilities. */
 @theme inline {
   --font-display: var(--font-cinzel), Georgia, serif;
-  --font-sans: var(--font-inter), sans-serif;
-  --font-mono: var(--font-geist-mono), monospace;
+  --font-sans: var(--font-source-sans), sans-serif;
+  /* Small labels and times. Source Sans with even figures rather than a third face. */
+  --font-mono: var(--font-source-sans), sans-serif;
+  --font-heading: var(--font-eb-garamond), Georgia, serif;
 }
 
 body {
@@ -110,20 +113,9 @@ body {
   color: var(--color-foreground);
   font-family: var(--font-sans);
   background-image:
-    radial-gradient(ellipse 80% 60% at 50% -10%, rgb(101 107 133 / 12%), transparent),
+    radial-gradient(ellipse 80% 60% at 50% -10%, rgb(189 110 43 / 19%), transparent),
     radial-gradient(ellipse 60% 50% at 100% 100%, rgb(74 39 23 / 10%), transparent);
   background-attachment: fixed;
-}
-
-@keyframes pulse-ring {
-  0% {
-    opacity: 0.6;
-    transform: scale(1);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1.6);
-  }
 }
 
 /* A soft fade used when navigating between pages — polished, not distracting. */
@@ -227,89 +219,80 @@ body {
   opacity: 0.4;
 }
 
-/* Shared range-input styling — an ember-filled track with a glowing thumb,
-   used anywhere a mixer volume slider appears.
-
-   The visible track stays 4px, but the input itself is a full 24px tall so the
-   control clears WCAG 2.5.8's target size. That matters here more than most
-   places: this desk is driven from an iPad mid-session, and a 4px-tall fader is
-   a coin toss with a fingertip. The track is painted on the track pseudo-
-   elements rather than the input's own box, so the extra 20px is invisible
-   padding rather than a thicker fader. */
+/* Shared range-input styling: a dark 6px groove with a brass fill and knob, used
+   anywhere a fader appears. The input itself is a full 44px tall so a fingertip
+   can find it; the groove is painted on the track pseudo-elements, which makes
+   the rest invisible padding. Vertical pans still scroll whatever is behind. */
 .lyriad-slider {
+  --fill: linear-gradient(170deg, #fff0bf, #efbb71 45%, #b37439);
   appearance: none;
   -webkit-appearance: none;
+  display: block;
   width: 100%;
-  height: 1.5rem;
+  min-width: 0;
+  height: 44px;
+  margin: 0;
   background: transparent;
   outline: none;
   cursor: pointer;
-}
-
-.lyriad-slider::-webkit-slider-runnable-track {
-  height: 4px;
-  border-radius: 9999px;
-  background: linear-gradient(
-    to right,
-    var(--color-ember-500) var(--slider-fill, 0%),
-    var(--color-ink-700) var(--slider-fill, 0%)
-  );
+  touch-action: pan-y;
 }
 
 .lyriad-slider:disabled {
   cursor: not-allowed;
-  opacity: 0.4;
+  opacity: 0.5;
+}
+
+.lyriad-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 4px;
+  background:
+    var(--fill) 0 1px / var(--slider-fill, 0%) 4px no-repeat,
+    #130b07;
+  box-shadow:
+    inset 0 1px 2px #090401,
+    0 1px 0 #ffe0a62b;
+}
+
+.lyriad-slider::-moz-range-track {
+  height: 6px;
+  border-radius: 4px;
+  background:
+    var(--fill) 0 1px / var(--slider-fill, 0%) 4px no-repeat,
+    #130b07;
+  box-shadow:
+    inset 0 1px 2px #090401,
+    0 1px 0 #ffe0a62b;
 }
 
 .lyriad-slider::-webkit-slider-thumb {
   appearance: none;
   -webkit-appearance: none;
-  width: 14px;
-  height: 14px;
-  /* Centres the thumb on the 4px track: (4 - 14) / 2. Firefox does this on its
-     own; WebKit aligns the thumb's top edge with the track's without it. */
-  margin-top: -5px;
-  border-radius: 9999px;
-  background: var(--color-ember-300);
-  box-shadow: var(--shadow-glow-sm);
+  width: var(--knob, 14px);
+  height: var(--knob, 14px);
+  /* WebKit aligns the knob's top edge with the track's; this centres it. */
+  margin-top: calc((6px - var(--knob, 14px)) / 2);
+  border: 1px solid #e8bf7c;
+  border-radius: 50%;
+  background: linear-gradient(160deg, #fff0bf, #efbb71, #b37439);
+  box-shadow: 0 1px 0 1.5px #130b06;
   cursor: pointer;
 }
 
 .lyriad-slider::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
-  border: none;
-  border-radius: 9999px;
-  background: var(--color-ember-300);
-  box-shadow: var(--shadow-glow-sm);
+  box-sizing: border-box;
+  width: var(--knob, 14px);
+  height: var(--knob, 14px);
+  border: 1px solid #e8bf7c;
+  border-radius: 50%;
+  background: linear-gradient(160deg, #fff0bf, #efbb71, #b37439);
+  box-shadow: 0 1px 0 1.5px #130b06;
   cursor: pointer;
 }
 
-/* A focused fader needs to be unmistakable even though the track itself is
-   thin and low-contrast — bump the thumb to the larger glow on keyboard
-   focus. outline is kept transparent (not `none`) so forced-colors mode
-   still gets a visible ring. */
+/* A real outline, so forced-colors mode shows it as well. */
 .lyriad-slider:focus-visible {
-  outline: 2px solid transparent;
-  outline-offset: 2px;
-}
-
-.lyriad-slider:focus-visible::-webkit-slider-thumb {
-  box-shadow: var(--shadow-glow);
-}
-
-.lyriad-slider:focus-visible::-moz-range-thumb {
-  box-shadow: var(--shadow-glow);
-}
-
-.lyriad-slider::-moz-range-track {
-  height: 4px;
-  border-radius: 9999px;
-  background: var(--color-ink-700);
-}
-
-.lyriad-slider::-moz-range-progress {
-  height: 4px;
-  border-radius: 9999px;
-  background: var(--color-ember-500);
+  outline: 2px solid #ffd78c;
+  outline-offset: -8px;
+  border-radius: 12px;
 }

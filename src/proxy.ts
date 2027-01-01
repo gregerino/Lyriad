@@ -2,12 +2,14 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 
-const PUBLIC_PATHS = new Set(["/login", "/api/auth/login", "/lyriad-icon.png"]);
+const PUBLIC_PATHS = new Set(["/login", "/api/auth/login", "/manifest.webmanifest"]);
+/** The app icon is fetched by the browser and the home screen, neither of which has a session. */
+const PUBLIC_PREFIX = "/appikon/";
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  if (PUBLIC_PATHS.has(pathname)) {
+  if (PUBLIC_PATHS.has(pathname) || pathname.startsWith(PUBLIC_PREFIX)) {
     return NextResponse.next();
   }
 

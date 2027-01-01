@@ -1,7 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AudioEngine, type EngineState, type FadeCurve, type RenewUrl } from "./AudioEngine";
+import {
+  AudioEngine,
+  type EngineState,
+  type FadeCurve,
+  type MixTrack,
+  type RenewUrl,
+} from "./AudioEngine";
 import { handOffScene, peekLingeringEngine, reclaimScene } from "./sceneHandoff";
 
 const EMPTY_STATE: EngineState = { tracks: {}, oneShots: {}, masterVolume: 1, groups: {} };
@@ -82,7 +88,7 @@ export function useAudioEngine(sceneId: string, sceneName: string | undefined) {
   // Stable identity so components can poll it from an effect without restarting the timer each render.
   const getPosition = useCallback((id: string) => engine.getPosition(id), [engine]);
   const setVolume = useCallback(
-    (id: string, volume: number) => engine.setVolume(id, volume),
+    (id: string, volume: number, live?: boolean) => engine.setVolume(id, volume, live),
     [engine],
   );
   const setLoop = useCallback((id: string, loop: boolean) => engine.setLoop(id, loop), [engine]);
@@ -115,12 +121,19 @@ export function useAudioEngine(sceneId: string, sceneName: string | undefined) {
     ) => engine.crossfade(fromId, toId, durationMs, options),
     [engine],
   );
+  const applyMix = useCallback(
+    (mix: { groupVolumes: Record<string, number>; tracks: MixTrack[] }, durationMs: number) =>
+      engine.applyMix(mix, durationMs),
+    [engine],
+  );
+  const stopAll = useCallback(() => engine.stopAll(), [engine]);
   const setMasterVolume = useCallback(
-    (volume: number) => engine.setMasterVolume(volume),
+    (volume: number, live?: boolean) => engine.setMasterVolume(volume, live),
     [engine],
   );
   const setGroupVolume = useCallback(
-    (groupId: string, volume: number) => engine.setGroupVolume(groupId, volume),
+    (groupId: string, volume: number, live?: boolean) =>
+      engine.setGroupVolume(groupId, volume, live),
     [engine],
   );
 
@@ -149,7 +162,7 @@ export function useAudioEngine(sceneId: string, sceneName: string | undefined) {
   const triggerOneShot = useCallback((id: string) => engine.triggerOneShot(id), [engine]);
   const stopOneShot = useCallback((id: string) => engine.stopOneShot(id), [engine]);
   const setOneShotVolume = useCallback(
-    (id: string, volume: number) => engine.setOneShotVolume(id, volume),
+    (id: string, volume: number, live?: boolean) => engine.setOneShotVolume(id, volume, live),
     [engine],
   );
   const setOneShotLoop = useCallback(
@@ -179,6 +192,8 @@ export function useAudioEngine(sceneId: string, sceneName: string | undefined) {
     fadeIn,
     fadeOut,
     crossfade,
+    applyMix,
+    stopAll,
     setMasterVolume,
     setGroupVolume,
     loadOneShot,

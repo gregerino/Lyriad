@@ -40,12 +40,12 @@ export function LoginClient() {
         className="w-full max-w-sm rounded-lg border border-border bg-surface p-8 shadow-lg"
       >
         <Image
-          src="/lyriad-icon.png"
+          src="/appikon/lyriad-192.png"
           alt=""
           width={160}
           height={160}
           priority
-          className="mx-auto h-20 w-20"
+          className="mx-auto h-20 w-20 rounded-[22%]"
         />
         <p className="mt-5 text-center font-mono text-xs uppercase tracking-[0.3em] text-ember-400">
           Lyriad

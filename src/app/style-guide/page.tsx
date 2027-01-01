@@ -5,49 +5,49 @@ export const metadata: Metadata = {
 };
 
 const inkScale = [
-  ["950", "#090a10"],
-  ["900", "#0f1018"],
-  ["850", "#14151f"],
-  ["800", "#191a26"],
-  ["700", "#262838"],
-  ["600", "#383b4d"],
-  ["500", "#4b4f66"],
-  ["400", "#656b85"],
-  ["300", "#8a90a8"],
-  ["200", "#b6bccd"],
-  ["100", "#dbdee7"],
-  ["50", "#eef0f5"],
+  ["950", "#1e120c"],
+  ["900", "#271910"],
+  ["850", "#2b1a10"],
+  ["800", "#302116"],
+  ["700", "#4a3220"],
+  ["600", "#64452d"],
+  ["500", "#7a5738"],
+  ["400", "#8c6637"],
+  ["300", "#b5946a"],
+  ["200", "#d8bd97"],
+  ["100", "#f3dfc0"],
+  ["50", "#fff8ea"],
 ] as const;
 
 const emberScale = [
-  ["950", "#2a150d"],
-  ["900", "#4a2717"],
-  ["800", "#6b371c"],
-  ["700", "#8f461d"],
-  ["600", "#b85a20"],
-  ["500", "#d97128"],
-  ["400", "#ec8a3a"],
-  ["300", "#f2ab57"],
-  ["200", "#f7c988"],
-  ["100", "#fbe4bb"],
-  ["50", "#fdf3e1"],
+  ["950", "#2a180c"],
+  ["900", "#4a2b14"],
+  ["800", "#6b3f1a"],
+  ["700", "#89511b"],
+  ["600", "#b67a37"],
+  ["500", "#d39f4c"],
+  ["400", "#ecbf72"],
+  ["300", "#ffd986"],
+  ["200", "#ffe3a3"],
+  ["100", "#fff0bb"],
+  ["50", "#fff7de"],
 ] as const;
 
 const parchmentScale = [
-  ["700", "#4a4234"],
-  ["600", "#675d49"],
-  ["500", "#877a61"],
-  ["400", "#a99b7d"],
-  ["300", "#ccbc99"],
-  ["200", "#e2d5b8"],
-  ["100", "#f0e7d4"],
-  ["50", "#f8f2e6"],
+  ["700", "#5a452f"],
+  ["600", "#80664a"],
+  ["500", "#a98a66"],
+  ["400", "#c5a783"],
+  ["300", "#e1c7a2"],
+  ["200", "#f3dfc0"],
+  ["100", "#fff0d6"],
+  ["50", "#fff8ea"],
 ] as const;
 
 const wineScale = [
-  ["600", "#742620"],
-  ["500", "#92352f"],
-  ["400", "#b2544f"],
+  ["600", "#7c2f26"],
+  ["500", "#a8483c"],
+  ["400", "#dc8072"],
 ] as const;
 
 const spacingSteps = [
@@ -177,10 +177,10 @@ export default function StyleGuidePage() {
           <SectionLabel>Färg</SectionLabel>
           <SectionTitle>Palette</SectionTitle>
           <p className="mt-2 max-w-xl text-sm text-muted-foreground">
-            <span className="text-parchment-300">ink</span> är den nästan
-            svarta basen med en kall, blå underton.{" "}
-            <span className="text-ember-400">ember</span> är den varma accenten
-            — guld, koppar, glödande orange — reserverad för det som går att
+            <span className="text-parchment-300">ink</span> är
+            valnöten, från ljust trä ner till själva bakgrunden.{" "}
+            <span className="text-ember-400">ember</span> är mässingen,
+            reserverad för det som går att
             interagera med.{" "}
             <span className="text-parchment-300">parchment</span> bär text.{" "}
             <span className="text-danger-foreground">wine</span> är reserverad för
@@ -215,7 +215,7 @@ export default function StyleGuidePage() {
             </div>
             <div className="rounded-lg border border-border bg-surface p-8 shadow-sm">
               <p className="mb-4 font-mono text-xs uppercase tracking-widest text-muted-foreground">
-                font-sans · Inter — brödtext &amp; UI
+                font-sans · Source Sans 3 — brödtext &amp; UI
               </p>
               <p className="text-xl font-semibold text-parchment-100">
                 Reidoths House Ambience

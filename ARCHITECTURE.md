@@ -135,21 +135,13 @@ och en ordning som användaren redigerar.
 "Röster"), på samma sätt som en samling har `category` — en kolumn och inte
 en tabell, eftersom väljaren bara behöver namnet och en grupp slutar
 existera när dess sista set lämnar den. `NULL` betyder "Utan grupp".
-Väljaren till vänster om set-flikarna smalnar av raden till en grupp i
-taget, precis som kampanjväljaren gör med scenflikarna, och visas först när
-minst ett set faktiskt ligger i en grupp.
-
-Att byta grupp byter också bank: ligger setet som visas inte i gruppen man
-öppnar tar dess första set över padgriden. Ett nytt set som skapas medan en
-grupp visas hamnar i den gruppen.
+Arket där man väljer set visar grupperna som rubriker, och bara när minst
+ett set faktiskt ligger i en grupp.
 
 Vilket set en scen senast visade är klient-state (`localStorage`,
 `lyriad:oneshot-set:<sceneId>`), inte databas-state — det är en egenskap
 hos hur scenen spelas, inte hos setet. Faller tillbaka på det första setet
-(helst ett ur gruppen man bläddrar i) när det ihågkomna är raderat. Vald
-grupp ligger i `lyriad:oneshot-group` och är inte per scen: den följer i
-stället med det set som visas, så en scen som lämnades i "Strid" öppnar
-väljaren där igen.
+när det ihågkomna är raderat.
 
 När en scen skapas skapas samtidigt alla 10 musikrader (med
 `audio_file_id = NULL`), men inget set — scener delar på de set som redan
@@ -168,6 +160,18 @@ vald är klient-state (cookien `lyriad_active_campaign`, se
 skärmen man spelar från, inte hos datan. `ON DELETE SET NULL` gör att en
 raderad kampanj lämnar sina scener orörda — de faller tillbaka till "utan
 kampanj" istället för att följa med i fallet.
+
+**Snabbmixar:** `scene_mix_presets` bär `position` (1–5, tangenten i spelaren)
+och `active_tracks`: vilka spår som var på, som plats → `audio_file_id`.
+Ett spår kan vara på med volym noll, så "på" går inte att läsa ur nivån.
+Mixar sparade före migration 0013 har `active_tracks = NULL` och ändrar
+bara nivåer, som de alltid gjort. När två platser byter innehåll följer
+mixarnas nivåer och aktiva spår med i samma transaktion. Mastervolymen hör
+inte till mixen.
+
+**Favoriteffekter:** `oneshot_favorites` har sex platser som pekar på en
+pad (`set_id`, `slot_index`) och inte på en ljudfil, så att namn, volym,
+loop och symbol ändras på ett ställe. De är gemensamma för alla scener.
 
 **Loop på one-shots:** `loop` på slot-raden gör att padden spelar tills den
 trycks igen istället för att avfyras en gång — regn, en folkmassa, en eld.
@@ -274,6 +278,19 @@ varje spår spelas på det sätt dess längd tål:
   `stopMusicSlot`, `triggerOneShot`, `setSlotVolume`, …) som
   state-lagret (Zustand) anropar — motorn äger inget UI-state själv.
 
+- **Mixbyte:** `applyMix(mix, ms)` tonar varje spår från den nivå det har
+  just nu. Ett spår som är på i båda mixarna spelar vidare utan omstart,
+  och ett nytt byte mitt i toningen utgår från där toningen hann.
+
+### Spelaren
+
+`src/components/player/` är ren presentation; `SceneClient` äger läget.
+Uppspelningstiden skrivs direkt i DOM:en av `TrackTime` och går aldrig via
+React, så varken klockan eller ett volymdrag ritar om spelaren. Höjderna på
+spelarens band ligger som variabler per mediefråga i `src/app/player.css`.
+I Förbered läggs ändringar i en kö som skickas först vid Spara; Avbryt
+återställer både visning och ljud.
+
 ## 6. State management
 
 - **Zustand** för realtids-uppspelningsstate: vilken scen som är aktiv,
@@ -303,6 +320,14 @@ POST   /api/scenes                     Skapa scen (+ alla 10 musikrader)
 GET    /api/scenes/:id                 Hämta scen + musikslots
 PATCH  /api/scenes/:id                 Uppdatera namn/beskrivning/favorit/kampanj
 DELETE /api/scenes/:id                 Radera scen (cascade slots)
+
+GET    /api/scenes/:id/mix-presets                Lista scenens mixar
+POST   /api/scenes/:id/mix-presets                Spara mix (namn, nivåer, aktiva spår, plats 1–5)
+PATCH  /api/scenes/:id/mix-presets/:presetId      Ändra mix eller flytta den till en annan plats
+DELETE /api/scenes/:id/mix-presets/:presetId      Radera mix
+
+GET    /api/oneshot-favorites                     De sex favoriteffekterna
+PUT    /api/oneshot-favorites                     Ersätt favoriterna
 
 PATCH  /api/scenes/:id/music-slots/:slotIndex     Uppdatera slot (audio_file_id, volym, loop, fade)
 POST   /api/scenes/:id/music-slots/swap           Låt två slots byta innehåll (även i scenens sparade mixar)
@@ -336,7 +361,8 @@ src/
   components/
     ui/              Generiska UI-byggstenar
     scenes/          Scenlista, scen-editor
-    slots/           Musik- och one-shot-slot-komponenter
+    player/          Spelaren: spårkort, one-shots, mixar, ark
+    slots/           Drag av musikspår mellan platser
   state/             Zustand-stores
   lib/
     db/              Drizzle-klient, queries

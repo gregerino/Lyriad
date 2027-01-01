@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import {
   boolean,
   check,
+  foreignKey,
   integer,
   jsonb,
   pgTable,
@@ -168,6 +169,15 @@ export const sceneMixPresets = pgTable(
     masterVolume: real("master_volume").notNull(),
     groupVolumes: jsonb("group_volumes").notNull().$type<Record<string, number>>(),
     slotVolumes: jsonb("slot_volumes").notNull().$type<Record<string, number>>(),
+    /**
+     * The slots that play in this mix, each with the audio file it held when the
+     * mix was saved — a slot since given another file is no longer part of it.
+     * Separate from the levels, so a playing track at zero isn't mistaken for a
+     * silent one. Null on mixes from before this was recorded: they only set levels.
+     */
+    activeTracks: jsonb("active_tracks").$type<Record<string, string>>(),
+    /** Which of the five quick-mix keys the mix sits on; null keeps it off the desk. */
+    position: smallint("position"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -177,5 +187,27 @@ export const sceneMixPresets = pgTable(
       "scene_mix_presets_master_volume_check",
       sql`${table.masterVolume} BETWEEN 0 AND 1`
     ),
+    check("scene_mix_presets_position_check", sql`${table.position} BETWEEN 1 AND 5`),
+  ]
+);
+
+/**
+ * The six pads that stay put whatever scene or set is showing. A favourite
+ * points at a pad rather than at a file, so it keeps that pad's name, level
+ * and loop, and disappears along with it.
+ */
+export const oneshotFavorites = pgTable(
+  "oneshot_favorites",
+  {
+    position: smallint("position").primaryKey(),
+    setId: uuid("set_id").notNull(),
+    slotIndex: smallint("slot_index").notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.setId, table.slotIndex],
+      foreignColumns: [oneshotSlots.setId, oneshotSlots.slotIndex],
+    }).onDelete("cascade"),
+    check("oneshot_favorites_position_check", sql`${table.position} BETWEEN 1 AND 6`),
   ]
 );
