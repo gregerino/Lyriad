@@ -325,6 +325,7 @@ DELETE /api/scenes/:id                 Radera scen (cascade slots)
 
 GET    /api/scenes/:id/mix-presets                Lista scenens mixar
 POST   /api/scenes/:id/mix-presets                Spara mix (namn, nivåer, aktiva spår, plats 1–5)
+POST   /api/scenes/:id/mix-presets/swap           Låt två mixtangenter byta innehåll
 PATCH  /api/scenes/:id/mix-presets/:presetId      Ändra mix eller flytta den till en annan plats
 DELETE /api/scenes/:id/mix-presets/:presetId      Radera mix
 

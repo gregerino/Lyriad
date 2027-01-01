@@ -24,7 +24,7 @@ import {
   FavoriteSheet,
   PadSheet,
   padName,
-  SaveMixSheet,
+  MixSheet,
   SceneChoices,
   ScenesSheet,
   SetChoices,
@@ -142,7 +142,8 @@ type OpenSheet =
   | { kind: "scenes" | "fade" | "set" | "tools" | "draftMix" }
   | { kind: "track" | "addTrack"; slotIndex: number }
   | { kind: "pad"; setId: string; slotIndex: number }
-  | { kind: "favorite" | "saveMix"; position: number };
+  | { kind: "favorite" | "saveMix"; position: number }
+  | { kind: "editMix"; presetId: string };
 
 type PatchResult = { ok: boolean; status: number; error?: string; stale?: boolean };
 
@@ -1167,6 +1168,14 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     }
   }
 
+  /** Its key: plays the mix, or stops it if it is what is playing. */
+  function pressPreset(preset: MixPreset) {
+    // A mix that only sets levels started nothing, so it has nothing to stop.
+    if (preset.id === selectedMixId && preset.activeTracks && pauseEverything()) {
+      setSelectedMixId(null);
+    } else applyPreset(preset);
+  }
+
   function undoMix() {
     const past = history.at(-1);
     if (!past) return;
@@ -1176,7 +1185,7 @@ export function SceneClient({ sceneId }: SceneClientProps) {
   }
 
   async function sendMix(
-    mix: { name: string; position: number | null },
+    mix: { name: string; position?: number | null },
     presetId: string | null,
     desk = currentMix()
   ): Promise<{ preset: MixPreset } | { error: string }> {
@@ -1196,14 +1205,15 @@ export function SceneClient({ sceneId }: SceneClientProps) {
   }
 
   /**
-   * Fills an empty key with the chosen tracks. Files from the library get a
-   * free slot each first, since a mix can only name what is on the desk.
-   * Resolves to an error message, or null on success.
+   * Saves the chosen tracks as a new mix on an empty key, or over `preset`.
+   * Files from the library get a free slot each first, since a mix can only
+   * name what is on the desk. Resolves to an error message, or null on success.
    */
-  async function saveNewMix(
+  async function saveMix(
     name: string,
-    position: number,
-    choice: MixChoice
+    choice: MixChoice,
+    position: number | null,
+    preset?: MixPreset
   ): Promise<string | null> {
     const slots = scene?.musicSlots ?? [];
     const desk = currentMix();
@@ -1215,7 +1225,7 @@ export function SceneClient({ sceneId }: SceneClientProps) {
       }
     }
 
-    const slotVolumes = { ...desk.slotVolumes };
+    const slotVolumes = { ...choice.levels };
     const free = slots.filter((slot) => !slot.audioFileId);
     for (const audioFileId of choice.files) {
       // There already if an earlier try got this far and then failed.
@@ -1230,16 +1240,62 @@ export function SceneClient({ sceneId }: SceneClientProps) {
       slotVolumes[slot.slotIndex] = slot.volume;
     }
 
-    const result = await sendMix({ name, position }, null, { ...desk, slotVolumes, activeTracks });
+    const chosen = Object.keys(activeTracks);
+    const result = await sendMix(
+      // Where an existing mix sits is changed on its own, maybe this very moment.
+      preset ? { name } : { name, position },
+      preset?.id ?? null,
+      {
+        groupVolumes: preset && !choice.fromDesk ? preset.groupVolumes : desk.groupVolumes,
+        slotVolumes,
+        // An older mix stays one that only sets levels until it is given tracks.
+        activeTracks: preset?.activeTracks === null && chosen.length === 0 ? null : activeTracks,
+      }
+    );
     if ("error" in result) return result.error;
-    setMixPresets((prev) => [...prev, result.preset]);
+    const saved = result.preset;
+    setMixPresets((prev) =>
+      preset
+        ? prev.map((p) => (p.id === saved.id ? { ...saved, position: p.position } : p))
+        : [...prev, saved]
+    );
     // Only the mix being heard is the chosen one. Any other waits for its key,
     // rather than changing the music because it was saved.
-    const chosen = Object.keys(activeTracks);
-    if (chosen.length === sounding.length && chosen.every((i) => sounding.includes(i))) {
-      setSelectedMixId(result.preset.id);
-    } else notify(`${name} sparades. Tryck på mixen för att spela den.`);
+    const heard =
+      chosen.length === sounding.length &&
+      chosen.every((i) => sounding.includes(i)) &&
+      (choice.fromDesk || selectedMixId === saved.id);
+    if (heard) setSelectedMixId(saved.id);
+    else {
+      if (selectedMixId === saved.id) setSelectedMixId(null);
+      notify(`${name} sparades. Tryck på mixen för att spela den.`);
+    }
     return null;
+  }
+
+  /** Trades two keys' mixes; a key with nothing on it just gives up its place. */
+  async function swapMixes(from: number, to: number) {
+    const trade = () =>
+      setMixPresets((prev) =>
+        prev.map((p) =>
+          p.position === from || p.position === to ? { ...p, position: from + to - p.position } : p
+        )
+      );
+    trade();
+    // One at a time with the other writes, so quick moves land in order.
+    const res = await queueMusicWrite(() =>
+      fetch(`/api/scenes/${sceneId}/mix-presets/swap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ from, to }),
+      }).catch(() => null)
+    );
+    if (res?.ok) return;
+    notify("Mixen kunde inte flyttas.", { tone: "danger" });
+    // More may have moved since; the server knows where everything is.
+    const stored = await fetch(`/api/scenes/${sceneId}/mix-presets`).catch(() => null);
+    if (stored?.ok) setMixPresets((await stored.json()).presets);
+    else trade();
   }
 
   /** Gives a mix that has no key one of the free ones. */
@@ -1255,15 +1311,22 @@ export function SceneClient({ sceneId }: SceneClientProps) {
 
   /* ---- transport ---- */
 
+  /** Pauses the music over the chosen fade. False when there was none to pause. */
+  function pauseEverything(): boolean {
+    const sounding = (scene?.musicSlots ?? [])
+      .filter((s) => s.audioFileId)
+      .map((s) => s.slotIndex)
+      .filter(isSounding);
+    if (sounding.length === 0 && queuedSlots.length === 0) return false;
+    setPausedSlots([...sounding, ...queuedSlots]);
+    setQueuedSlots([]);
+    for (const slotIndex of sounding) pauseMusic(slotIndex);
+    return true;
+  }
+
   function togglePlayback() {
+    if (pauseEverything()) return;
     const slots = scene?.musicSlots.filter((s) => s.audioFileId).map((s) => s.slotIndex) ?? [];
-    const sounding = slots.filter(isSounding);
-    if (sounding.length > 0 || queuedSlots.length > 0) {
-      setPausedSlots([...sounding, ...queuedSlots]);
-      setQueuedSlots([]);
-      for (const slotIndex of sounding) pauseMusic(slotIndex);
-      return;
-    }
     const resume = pausedSlots.length > 0 ? pausedSlots : null;
     const selected = mixPresets.find((p) => p.id === selectedMixId);
     if (!resume && selected?.activeTracks && Object.keys(selected.activeTracks).length > 0) {
@@ -1755,7 +1818,7 @@ export function SceneClient({ sceneId }: SceneClientProps) {
         setSheet({ kind: "tools" });
       } else if (/^[1-5]$/.test(event.key)) {
         const preset = mixPresets.find((p) => p.position === Number(event.key));
-        if (preset) applyPreset(preset);
+        if (preset) pressPreset(preset);
       }
     },
   });
@@ -2035,9 +2098,27 @@ export function SceneClient({ sceneId }: SceneClientProps) {
         );
       }
       case "saveMix":
+      case "editMix": {
+        const editing = sheet.kind === "editMix";
+        const preset = editing ? mixPresets.find((p) => p.id === sheet.presetId) : undefined;
+        if (editing && !preset) return null;
+        const position = editing ? (preset?.position ?? null) : sheet.position;
+        const inMix = preset ? preset.activeTracks : currentMix().activeTracks;
         return (
-          <SaveMixSheet
-            position={sheet.position}
+          <MixSheet
+            title={preset ? "Redigera snabbmix" : `Ny snabbmix på plats ${position}`}
+            preset={preset}
+            takenPositions={mixPresets.flatMap((p) => p.position ?? [])}
+            onMove={(to) => {
+              if (!preset) return;
+              if (preset.position) void swapMixes(preset.position, to);
+              else void placePreset(preset, to);
+            }}
+            onDelete={() => {
+              if (!preset) return;
+              closeSheet();
+              void deleteMixPreset(preset.id);
+            }}
             buses={buses.map((bus) => ({
               title: `Musikbuss ${bus.letter}`,
               tracks: bus.slots.flatMap((slot) =>
@@ -2051,15 +2132,19 @@ export function SceneClient({ sceneId }: SceneClientProps) {
                   : []
               ),
             }))}
-            initialSlots={Object.keys(currentMix().activeTracks ?? {}).map(Number)}
+            // A slot given another file since is no longer part of the mix.
+            initialSlots={scene.musicSlots
+              .filter((slot) => slot.audioFileId && inMix?.[slot.slotIndex] === slot.audioFileId)
+              .map((slot) => slot.slotIndex)}
             freeSlots={scene.musicSlots.filter((slot) => !slot.audioFileId).length}
             files={audioFiles}
             collections={collections}
             onUploaded={addUploadedFile}
-            onSave={saveNewMix}
+            onSave={(name, choice) => saveMix(name, choice, position, preset)}
             onClose={closeSheet}
           />
         );
+      }
       case "draftMix":
         if (!draft) return null;
         return (
@@ -2149,12 +2234,8 @@ export function SceneClient({ sceneId }: SceneClientProps) {
             onUploaded={addUploadedFile}
             onAssigned={() => void fetchAll()}
             presets={mixPresets}
-            freePosition={
-              MIX_POSITIONS.find((i) => !mixPresets.some((p) => p.position === i)) ?? null
-            }
             onApplyPreset={applyPreset}
-            onPlacePreset={(preset, position) => void placePreset(preset, position)}
-            onDeletePreset={(presetId) => void deleteMixPreset(presetId)}
+            onEditPreset={(preset) => setSheet({ kind: "editMix", presetId: preset.id })}
             crossfadeOptions={filledSlots
               .filter((s) => isLoaded(s.slotIndex))
               .map((s) => ({ slotIndex: s.slotIndex, label: trackName(s) }))}
@@ -2212,7 +2293,9 @@ export function SceneClient({ sceneId }: SceneClientProps) {
         <QuickMixes
           presets={mixPresets}
           selectedId={selectedMixId}
-          onApply={applyPreset}
+          onPress={pressPreset}
+          onEdit={(preset) => setSheet({ kind: "editMix", presetId: preset.id })}
+          onMove={(from, to) => void swapMixes(from, to)}
           onSaveTo={(position) => setSheet({ kind: "saveMix", position })}
           canUndo={history.length > 0}
           onUndo={undoMix}

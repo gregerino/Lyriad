@@ -21,10 +21,8 @@ type ToolsSheetProps = {
   onAssigned: () => void;
 
   presets: MixPreset[];
-  freePosition: number | null;
   onApplyPreset: (preset: MixPreset) => void;
-  onPlacePreset: (preset: MixPreset, position: number) => void;
-  onDeletePreset: (presetId: string) => void;
+  onEditPreset: (preset: MixPreset) => void;
 
   crossfadeOptions: CrossfadeOption[];
   onCrossfade: (from: number, to: number, durationMs: number, curve: FadeCurve) => void;
@@ -42,7 +40,7 @@ type ToolsSheetProps = {
 
 /** Everything that shapes the desk but isn't touched while playing, and how it all works. */
 export function ToolsSheet(props: ToolsSheetProps) {
-  const { presets, preparing, freePosition, onClose } = props;
+  const { presets, preparing, onClose } = props;
   const [uploading, setUploading] = useState(false);
 
   return (
@@ -51,6 +49,10 @@ export function ToolsSheet(props: ToolsSheetProps) {
         <p>
           Tryck på ett spårs namn eller tid för att spola, loopa, flytta eller byta namn. I
           Förbered ändrar du snabbmixar, favoriter och spårens ordning, och sparar allt på en gång.
+        </p>
+        <p>
+          Tryck på en snabbmix för att spela den, och en gång till för att stoppa den. Håll på den
+          för att redigera eller ta bort den. Håll och dra för att flytta en mix eller ett spår.
         </p>
         <p>
           Tangentbord: <kbd>mellanslag</kbd> pausar och fortsätter, <kbd>1</kbd>–<kbd>5</kbd> väljer
@@ -84,17 +86,11 @@ export function ToolsSheet(props: ToolsSheetProps) {
             note={preset.position ? `plats ${preset.position}` : "utan plats"}
             onClick={() => props.onApplyPreset(preset)}
           />
-          {preset.position === null && freePosition !== null && (
-            <Row
-              label={`Till plats ${freePosition}`}
-              disabled={preparing}
-              onClick={() => props.onPlacePreset(preset, freePosition)}
-            />
-          )}
-          <DangerRow
-            label="Ta bort"
+          <Row
+            icon="PencilLine"
+            label="Redigera"
             disabled={preparing}
-            onConfirm={() => props.onDeletePreset(preset.id)}
+            onClick={() => props.onEditPreset(preset)}
           />
         </div>
       ))}

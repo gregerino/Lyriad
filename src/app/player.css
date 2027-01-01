@@ -330,6 +330,12 @@ body:has(.ly-lingering) .ly-player {
   translate: none;
 }
 
+.ly-mix-menu {
+  right: 0;
+  left: auto;
+  translate: none;
+}
+
 .ly-menu .ly-row {
   flex: none;
 }
@@ -593,6 +599,29 @@ body:has(.ly-lingering) .ly-player {
   inset: auto 32% 1px;
   height: 2px;
   background: var(--ly-active);
+}
+
+/* Held down to be moved or edited, which iOS would answer with its own menu. */
+.ly-mix {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.ly-mix[data-dragging="true"] {
+  z-index: 3;
+  opacity: 0.92;
+  scale: 1.06;
+}
+
+.ly-mix[data-target="true"] {
+  outline: 2px solid var(--ly-active);
+  outline-offset: 1px;
+}
+
+.ly-mix-edit {
+  z-index: 20;
+  flex: none;
 }
 
 .ly-mix[data-empty="true"] {
@@ -1476,6 +1505,11 @@ body:has(.ly-lingering) .ly-player {
   .ly-fade-button b {
     margin-inline: 10px 6px;
     font-size: 15px;
+  }
+
+  /* No width to spare from the keys: here a mix is held, or edited in Hjälp och verktyg. */
+  .ly-mix-edit {
+    display: none;
   }
 
   .ly-mix-keys {

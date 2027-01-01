@@ -18,15 +18,19 @@ const SCROLL_EDGE_PX = 48;
 const SCROLL_STEP_PX = 8;
 
 type SlotDragOptions = {
+  /** Marks what can be dragged and dropped on, and holds its number. */
+  attribute?: string;
   /** What the slots scroll in. */
-  scrollerRef: RefObject<HTMLElement | null>;
+  scrollerRef?: RefObject<HTMLElement | null>;
   /** Whether what is held in `from` may land on `to` right now. */
   canDrop: (from: number, to: number) => boolean;
   onDrop: (from: number, to: number) => void;
+  /** A finger that rested and let go again without dragging anywhere. */
+  onHold?: (slotIndex: number) => void;
 };
 
 /**
- * Dragging a music card onto another slot. Built on pointer events rather than
+ * Dragging a music card, or a quick mix, onto another slot. Built on pointer events rather than
  * the browser's own drag and drop, which gives no say over touch on an iPad —
  * and this way the card itself follows the finger.
  *
@@ -63,7 +67,8 @@ export function useSlotDrag(options: SlotDragOptions) {
 
   const start = useCallback((slotIndex: number, event: ReactPointerEvent<HTMLElement>) => {
     if (event.button !== 0 || !event.isPrimary) return;
-    const card = event.currentTarget.closest<HTMLElement>(`[${SLOT_ATTRIBUTE}]`);
+    const attribute = optionsRef.current.attribute ?? SLOT_ATTRIBUTE;
+    const card = event.currentTarget.closest<HTMLElement>(`[${attribute}]`);
     if (!card) return;
     cancelRef.current?.();
 
@@ -72,7 +77,7 @@ export function useSlotDrag(options: SlotDragOptions) {
       event.pointerType !== "mouse" && getComputedStyle(event.currentTarget).touchAction !== "none";
     const startX = event.clientX;
     const startY = event.clientY;
-    const scroller = optionsRef.current.scrollerRef.current;
+    const scroller = optionsRef.current.scrollerRef?.current;
     const startScroll = scroller?.scrollTop ?? 0;
     let x = startX;
     let y = startY;
@@ -91,7 +96,7 @@ export function useSlotDrag(options: SlotDragOptions) {
     function update() {
       card!.style.transform = `translate(${x - startX}px, ${y - startY + (scroller?.scrollTop ?? 0) - startScroll}px)`;
       let next: number | null = null;
-      for (const slot of document.querySelectorAll<HTMLElement>(`[${SLOT_ATTRIBUTE}]`)) {
+      for (const slot of document.querySelectorAll<HTMLElement>(`[${attribute}]`)) {
         if (slot === card) continue;
         const rect = slot.getBoundingClientRect();
         if (
@@ -100,7 +105,7 @@ export function useSlotDrag(options: SlotDragOptions) {
           y >= rect.top - SLOT_REACH_PX &&
           y <= rect.bottom + SLOT_REACH_PX
         ) {
-          const index = Number(slot.getAttribute(SLOT_ATTRIBUTE));
+          const index = Number(slot.getAttribute(attribute));
           if (optionsRef.current.canDrop(slotIndex, index)) next = index;
           break;
         }
@@ -156,8 +161,10 @@ export function useSlotDrag(options: SlotDragOptions) {
     function onUp(e: PointerEvent) {
       if (e.pointerId !== pointerId) return;
       const landed = target;
+      const held = active && Math.hypot(x - startX, y - startY) <= HOLD_SLOP_PX;
       if (active) swallowClick();
       end();
+      if (held) return optionsRef.current.onHold?.(slotIndex);
       if (landed !== null && optionsRef.current.canDrop(slotIndex, landed)) {
         optionsRef.current.onDrop(slotIndex, landed);
       }
@@ -187,12 +194,18 @@ export function useSlotDrag(options: SlotDragOptions) {
   return { from, over, start };
 }
 
-/** The release that ends a drag is also a click on the card, which would open the track. */
+/**
+ * The release that ends a drag is also a press and a click: on the card, which
+ * would open or play it, or on a field in the sheet that just opened under the
+ * finger, which would bring up the keyboard.
+ */
 function swallowClick() {
   const swallow = (event: Event) => {
     event.stopPropagation();
     event.preventDefault();
   };
-  window.addEventListener("click", swallow, { capture: true, once: true });
-  setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 100);
+  for (const type of ["mousedown", "click"]) {
+    window.addEventListener(type, swallow, { capture: true, once: true });
+    setTimeout(() => window.removeEventListener(type, swallow, { capture: true }), 100);
+  }
 }

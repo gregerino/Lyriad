@@ -678,6 +678,16 @@ export async function updateMixPreset(
   return row ? toMixPreset(row) : null;
 }
 
+/** Trades two keys' mixes, either of which may be empty. One statement, so never half done. */
+export async function swapMixPositions(sceneId: string, from: number, to: number): Promise<void> {
+  await db
+    .update(sceneMixPresets)
+    .set({ position: sql`${from + to} - ${sceneMixPresets.position}` })
+    .where(
+      and(eq(sceneMixPresets.sceneId, sceneId), inArray(sceneMixPresets.position, [from, to]))
+    );
+}
+
 export async function deleteMixPreset(sceneId: string, id: string): Promise<boolean> {
   const [row] = await db
     .delete(sceneMixPresets)

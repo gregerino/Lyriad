@@ -12,6 +12,7 @@ import type {
   AudioFileWithMeta,
   Campaign,
   Collection,
+  MixPreset,
   OneShotFavorite,
   OneShotSet,
   OneShotSlot,
@@ -382,11 +383,22 @@ function SeekField({
 
 export type MixTrack = { slotIndex: number; fileId: string; name: string; volume: number };
 /** What goes in a mix: tracks on the desk, and files that are yet to get a slot there. */
-export type MixChoice = { slots: number[]; files: string[] };
+export type MixChoice = {
+  slots: number[];
+  files: string[];
+  /** Every track's level in the mix, by slot. */
+  levels: Record<string, number>;
+  /** The levels are the desk's own, the buses' included. */
+  fromDesk: boolean;
+};
 
-/** Names the mix on a key that is being filled outside Förbered, and picks its tracks. */
-export function SaveMixSheet({
-  position,
+/** Names a mix and picks its tracks: a new one for an empty key, or one there already. */
+export function MixSheet({
+  title,
+  preset,
+  takenPositions,
+  onMove,
+  onDelete,
   buses,
   initialSlots,
   freeSlots,
@@ -396,20 +408,26 @@ export function SaveMixSheet({
   onSave,
   onClose,
 }: {
-  position: number;
+  title: string;
+  /** The mix being edited; absent for a new one. */
+  preset?: MixPreset;
+  takenPositions: number[];
+  onMove?: (position: number) => void;
+  onDelete?: () => void;
   buses: { title: string; tracks: MixTrack[] }[];
-  /** Ticked from the start: what is playing. */
+  /** Ticked from the start: what is playing, or what the mix has. */
   initialSlots: number[];
   freeSlots: number;
   files: AudioFileWithMeta[];
   collections: Collection[];
   onUploaded: (file: AudioFileWithMeta) => void;
   /** Resolves to an error message, or null when it was saved. */
-  onSave: (name: string, position: number, choice: MixChoice) => Promise<string | null>;
+  onSave: (name: string, choice: MixChoice) => Promise<string | null>;
   onClose: () => void;
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(preset?.name ?? "");
   const [slots, setSlots] = useState(initialSlots);
+  const [fromDesk, setFromDesk] = useState(!preset);
   const [added, setAdded] = useState<string[]>([]);
   const [browsing, setBrowsing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -418,6 +436,15 @@ export function SaveMixSheet({
   const onDesk = buses.flatMap((bus) => bus.tracks);
   const room = freeSlots - added.length;
   const count = slots.length + added.length;
+
+  /** As saved, unless the track is new to the mix or the desk's levels were asked for. */
+  function levelOf({ slotIndex, fileId, volume }: MixTrack): number {
+    if (fromDesk || !preset) return volume;
+    const before = preset.activeTracks?.[slotIndex];
+    const isNew = slots.includes(slotIndex) && !initialSlots.includes(slotIndex);
+    const replaced = before !== undefined && before !== fileId;
+    return isNew || replaced ? volume : (preset.slotVolumes[slotIndex] ?? volume);
+  }
 
   function toggle(slotIndex: number) {
     setSlots((prev) =>
@@ -436,14 +463,19 @@ export function SaveMixSheet({
   async function submit() {
     if (!name.trim() || saving) return;
     setSaving(true);
-    const message = await onSave(name.trim(), position, { slots, files: added });
+    const message = await onSave(name.trim(), {
+      slots,
+      files: added,
+      levels: Object.fromEntries(onDesk.map((track) => [track.slotIndex, levelOf(track)])),
+      fromDesk,
+    });
     if (message === null) return onClose();
     setSaving(false);
     setError(message);
   }
 
   return (
-    <Sheet title={`Ny snabbmix på plats ${position}`} onClose={onClose} width={620}>
+    <Sheet title={title} onClose={onClose} width={620}>
       <label className="ly-field">
         Namn
         <input
@@ -456,7 +488,12 @@ export function SaveMixSheet({
           }}
         />
       </label>
-      <p>Välj vilka spår som ska spela i mixen. Nivåerna tas från mixern som den står nu.</p>
+      <p>
+        Välj vilka spår som ska spela i mixen.
+        {!preset && " Nivåerna tas från mixern som den står nu."}
+        {preset?.activeTracks === null &&
+          " Den här äldre mixen ändrar bara nivåer, tills du väljer spår till den."}
+      </p>
       <div className="ly-mix-tracks">
         {buses.map(
           (bus) =>
@@ -467,7 +504,7 @@ export function SaveMixSheet({
                   <PickRow
                     key={track.slotIndex}
                     label={track.name}
-                    note={`${Math.round(track.volume * 100)} %`}
+                    note={`${Math.round(levelOf(track) * 100)} %`}
                     picked={slots.includes(track.slotIndex)}
                     onClick={() => toggle(track.slotIndex)}
                   />
@@ -508,12 +545,41 @@ export function SaveMixSheet({
           onClick={() => setBrowsing(true)}
         />
       )}
+      {preset && (
+        <>
+          <PickRow
+            label="Ta nivåerna från mixern som den står nu"
+            picked={fromDesk}
+            onClick={() => setFromDesk(!fromDesk)}
+          />
+          <h3>Plats</h3>
+          <div className="ly-row-group">
+            {[1, 2, 3, 4, 5].map((position) => (
+              <button
+                key={position}
+                type="button"
+                className="ly-row"
+                aria-label={`Plats ${position}`}
+                aria-pressed={preset.position === position}
+                // Without a key of its own it has nothing to trade with.
+                disabled={preset.position === null && takenPositions.includes(position)}
+                onClick={() => {
+                  if (position !== preset.position) onMove?.(position);
+                }}
+              >
+                <span>{position}</span>
+              </button>
+            ))}
+          </div>
+          {onDelete && <DangerRow label="Ta bort mixen" disabled={saving} onConfirm={onDelete} />}
+        </>
+      )}
       <div className="ly-sheet-foot">
         {error && <p role="alert">{error}</p>}
         <Row
           icon="Save"
           tone="primary"
-          label={saving ? "Sparar…" : `Spara mix med ${count} spår`}
+          label={saving ? "Sparar…" : count > 0 ? `Spara mix med ${count} spår` : "Spara mix"}
           disabled={!name.trim() || saving}
           onClick={() => void submit()}
         />
@@ -530,7 +596,7 @@ function PickRow({
   onClick,
 }: {
   label: string;
-  note: string;
+  note?: string;
   picked: boolean;
   onClick: () => void;
 }) {
@@ -544,7 +610,7 @@ function PickRow({
     >
       <i aria-hidden="true">{picked && <Glyph name="Check" size={16} />}</i>
       <span>{label}</span>
-      <small>{note}</small>
+      {note && <small>{note}</small>}
     </button>
   );
 }
