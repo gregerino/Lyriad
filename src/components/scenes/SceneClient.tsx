@@ -1788,6 +1788,7 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     retry: (slotIndex: number) => void retryMusic(slotIndex),
     open: (slotIndex: number) => setSheet({ kind: "track", slotIndex }),
     add: (slotIndex: number) => setSheet({ kind: "addTrack", slotIndex }),
+    seek: (slotIndex: number, seconds: number) => seek(musicTrackId(slotIndex), seconds),
     levelLive: (slotIndex: number, volume: number) => {
       const trackId = musicTrackId(slotIndex);
       if (tracks[trackId]) setVolume(trackId, volume, true);

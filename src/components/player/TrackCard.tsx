@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useCallback, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import type { FadeLight } from "@/audio-engine";
 import { Fader } from "./Fader";
 import { Glyph } from "./Icon";
@@ -18,6 +18,7 @@ export type TrackActions = {
   retry: (slotIndex: number) => void;
   open: (slotIndex: number) => void;
   add: (slotIndex: number) => void;
+  seek: (slotIndex: number, seconds: number) => void;
   levelLive: (slotIndex: number, volume: number) => void;
   level: (slotIndex: number, volume: number) => void;
   dragStart: (slotIndex: number, event: PointerEvent<HTMLElement>) => void;
@@ -70,6 +71,11 @@ export const TrackCard = memo(function TrackCard({
 }: TrackCardProps) {
   const cardRef = useRef<HTMLElement>(null);
   useFadeLight(cardRef, trackId, fileId, phase, getFadeLight);
+
+  const seek = useCallback(
+    (seconds: number) => actions.seek(slotIndex, seconds),
+    [actions, slotIndex]
+  );
 
   function nudge(event: KeyboardEvent) {
     const step = NUDGE_KEYS[event.key];
@@ -127,7 +133,7 @@ export const TrackCard = memo(function TrackCard({
           fileId={fileId}
           duration={duration}
           getPosition={getPosition}
-          withLine
+          onSeek={seek}
         />
       ) : (
         <span className="ly-time" data-tone={failed ? "error" : undefined}>

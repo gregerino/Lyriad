@@ -970,8 +970,8 @@ body:has(.ly-lingering) .ly-player {
   pointer-events: none;
 }
 
-/* Name, time and timeline are one target: it opens the track, where it can be
-   wound. That keeps the thin line from being mistaken for the volume. */
+/* Name and time are one target, which opens the track. The timeline lies on top
+   of it and winds the track where it is. */
 .ly-open {
   inset: 0 48px 45px 66px;
   border-radius: 8px;
@@ -1019,21 +1019,38 @@ body:has(.ly-lingering) .ly-player {
   color: #ffb9a8;
 }
 
-.ly-line {
+.ly-card .ly-seek {
+  --knob: 10px;
+  --groove: color-mix(in srgb, #5a3e2a, #89613b calc(var(--fade) * 100%));
+  --wound: color-mix(in srgb, #d6bda1, var(--ly-active) calc(var(--fade) * 100%));
+  z-index: 1;
   left: 196px;
-  right: 16px;
-  top: calc(50% + 1px);
-  height: 2px;
-  background: color-mix(in srgb, #5a3e2a, #89613b calc(var(--fade) * 100%));
-  pointer-events: none;
+  top: calc(50% - 10px);
+  width: calc(100% - 212px);
+  height: 24px;
 }
 
-.ly-line > span {
-  position: absolute;
-  inset: -0.5px 0;
-  background: color-mix(in srgb, #d6bda1, var(--ly-active) calc(var(--fade) * 100%));
-  transform: scaleX(0);
-  transform-origin: left;
+/* Thinner than the fader below it, so the two aren't mistaken for each other. */
+.ly-card .ly-seek::-webkit-slider-runnable-track {
+  height: 3px;
+  background: linear-gradient(var(--wound) 0 0) 0 0 / var(--slider-fill, 0%) 100% no-repeat,
+    var(--groove);
+  box-shadow: none;
+}
+
+.ly-card .ly-seek::-moz-range-track {
+  height: 3px;
+  background: linear-gradient(var(--wound) 0 0) 0 0 / var(--slider-fill, 0%) 100% no-repeat,
+    var(--groove);
+  box-shadow: none;
+}
+
+.ly-card .ly-seek::-webkit-slider-thumb {
+  margin-top: calc((3px - var(--knob)) / 2);
+}
+
+.ly-card .ly-seek:focus-visible {
+  outline-offset: -2px;
 }
 
 .ly-level {
@@ -1129,8 +1146,14 @@ body:has(.ly-lingering) .ly-player {
     font-size: 14px;
   }
 
-  .ly-line {
-    inset: auto 12px 3px;
+  .ly-card .ly-seek {
+    inset: auto auto -1px 12px;
+    width: calc(100% - 24px);
+    height: 16px;
+  }
+
+  .ly-card:has(.ly-grip) .ly-seek {
+    width: calc(100% - 62px);
   }
 
   .ly-level {
