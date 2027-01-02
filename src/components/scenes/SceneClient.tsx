@@ -99,8 +99,8 @@ function playbackUrlRenewal(audioFileId: string): RenewUrl {
   };
 }
 
-/** One page of pads: what fits the dock in a row. */
-const PADS_PER_PAGE = 6;
+/** One page of pads: the dock's two rows of six. */
+const PADS_PER_PAGE = 12;
 const FAVORITE_POSITIONS = [1, 2, 3, 4, 5, 6];
 /** A pad longer than this is stopped by a second press rather than started over. */
 const LONG_PAD_SECONDS = 20;
@@ -508,7 +508,7 @@ export function SceneClient({ sceneId }: SceneClientProps) {
       if (audioFileId) {
         if (loadedOneshotRef.current[trackId] !== audioFileId) {
           loadedOneshotRef.current[trackId] = audioFileId;
-          (rank < PADS_PER_PAGE * 2 ? first : later).push(async () => {
+          (rank < PADS_PER_PAGE + FAVORITE_POSITIONS.length ? first : later).push(async () => {
             // May have been reassigned while it waited its turn.
             if (loadedOneshotRef.current[trackId] !== audioFileId) return;
             await loadOneshotAudio(

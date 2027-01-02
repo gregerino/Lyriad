@@ -40,7 +40,7 @@
   --ly-mixes: 54px;
   --ly-bus: 54px;
   --ly-dock-head: 49px;
-  --ly-dock-key: 58px;
+  --ly-dock-key: 56px;
   --ly-dock-sub: 40px;
   --ly-dock-foot: 11px;
   --ly-row-gap: 6px;
@@ -56,7 +56,7 @@
     --ly-mixes: 68px;
     --ly-bus: 62px;
     --ly-dock-head: 58px;
-    --ly-dock-key: 78px;
+    --ly-dock-key: 62px;
     --ly-dock-sub: 47px;
     --ly-dock-foot: 17px;
     --ly-logo: 44px;
@@ -75,14 +75,14 @@
     --ly-master: 56px;
     --ly-mixes: 50px;
     --ly-bus: 48px;
-    --ly-dock-key: 84px;
+    --ly-dock-key: 58px;
     --ly-dock-foot: 10px;
   }
 }
 
 @media (max-height: 809.98px) {
   :root {
-    --ly-dock-key: 60px;
+    --ly-dock-key: 54px;
   }
 }
 
@@ -97,7 +97,7 @@
   :root {
     --ly-gutter: 10px;
     --ly-gap: 0px;
-    --ly-dock-key: 84px;
+    --ly-dock-key: 60px;
     --ly-dock-foot: 10px;
   }
 }
@@ -1186,9 +1186,7 @@ body:has(.ly-lingering) .ly-player {
   flex: none;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: var(--ly-dock-head) var(--ly-dock-key) var(--ly-dock-sub) var(
-      --ly-dock-key
-    );
+  grid-template-rows: var(--ly-dock-head) auto var(--ly-dock-sub) auto;
   padding: 0 max(var(--ly-gutter), env(safe-area-inset-right))
     max(var(--ly-dock-foot), env(safe-area-inset-bottom))
     max(var(--ly-gutter), env(safe-area-inset-left));
@@ -1257,7 +1255,13 @@ body:has(.ly-lingering) .ly-player {
   display: grid;
   grid-area: 2 / 1;
   grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-auto-rows: var(--ly-dock-key);
   gap: 8px;
+}
+
+/* Both rows are held even when a page fills only one, so the desk stays put. */
+.ly-keys[data-row="set"] {
+  grid-template-rows: repeat(2, var(--ly-dock-key));
 }
 
 .ly-keys[data-row="favorites"] {
@@ -1393,38 +1397,30 @@ body:has(.ly-lingering) .ly-player {
   }
 }
 
-/* A low, wide window: both rows side by side. */
+/* A low, wide window: the favourites stand beside the set, three by two. */
 @media (max-height: 914.98px) and (min-width: 1024px) {
   .ly-dock {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: var(--ly-dock-head) var(--ly-dock-key);
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    grid-template-rows: var(--ly-dock-head) auto;
     column-gap: 20px;
-  }
-
-  .ly-dock-head {
-    grid-area: 1 / 1 / 2 / 3;
   }
 
   .ly-favorites-head {
     grid-area: 1 / 2;
-    justify-self: start;
     padding-left: 4px;
-  }
-
-  .ly-favorites-head::after {
-    display: none;
   }
 
   .ly-keys[data-row="favorites"] {
     grid-area: 2 / 2;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
-/* A low window without that width, and any phone: one row, and the star trades
-   the set for the favourites. */
+/* A low window without that width, and any phone: the star trades the set for
+   the favourites, which fill the same two rows. */
 @media (max-width: 659.98px), (max-height: 914.98px) and (max-width: 1023.98px) {
   .ly-dock {
-    grid-template-rows: var(--ly-dock-head) var(--ly-dock-key);
+    grid-template-rows: var(--ly-dock-head) auto;
   }
 
   .ly-favorites-head,
@@ -1436,6 +1432,7 @@ body:has(.ly-lingering) .ly-player {
 
   .ly-keys[data-row="favorites"] {
     grid-area: 2 / 1;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .ly-star {
