@@ -1,12 +1,17 @@
 "use client";
 
-import { memo, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
+import type { FadeLight } from "@/audio-engine";
 import { Fader } from "./Fader";
 import { Glyph } from "./Icon";
 import { formatLength } from "./clock";
 import { TrackTime } from "./TrackTime";
+import { useFadeLight } from "./useFadeLight";
 
 export type TrackStatus = "loading" | "ready" | "error";
+
+/** Starting: asked for, not heard yet. Leaving: still heard, but fading out. */
+export type TrackPhase = "idle" | "starting" | "playing" | "leaving";
 
 export type TrackActions = {
   toggle: (slotIndex: number) => void;
@@ -32,10 +37,7 @@ type TrackCardProps = {
   fileId: string;
   name: string;
   status: TrackStatus;
-  /** Lit: sounding, and meant to go on. A track fading out is already let go of. */
-  playing: boolean;
-  /** While it fades out: how long that takes, so its light can go with the sound. */
-  dimMs: number | null;
+  phase: TrackPhase;
   /** Asked to play, and starts by itself once it has loaded. */
   queued: boolean;
   muted: boolean;
@@ -44,6 +46,8 @@ type TrackCardProps = {
   /** The whole card can be dragged. In Förbered a handle says so, in place of the dots. */
   movable: boolean;
   getPosition: (trackId: string) => number;
+  /** Must be referentially stable. */
+  getFadeLight: (trackId: string) => FadeLight;
   actions: TrackActions;
 };
 
@@ -54,16 +58,19 @@ export const TrackCard = memo(function TrackCard({
   fileId,
   name,
   status,
-  playing,
-  dimMs,
+  phase,
   queued,
   muted,
   duration,
   volume,
   movable,
   getPosition,
+  getFadeLight,
   actions,
 }: TrackCardProps) {
+  const cardRef = useRef<HTMLElement>(null);
+  useFadeLight(cardRef, trackId, fileId, phase, getFadeLight);
+
   function nudge(event: KeyboardEvent) {
     const step = NUDGE_KEYS[event.key];
     if (!step) return;
@@ -72,20 +79,19 @@ export const TrackCard = memo(function TrackCard({
   }
 
   const failed = status === "error";
+  /** As long as there is sound, a fade out included. */
+  const sounding = phase === "playing" || phase === "leaving";
+  const waiting = queued || phase === "starting";
 
   return (
     <article
+      ref={cardRef}
       className="ly-card"
-      data-playing={playing}
-      data-dimming={dimMs !== null}
-      data-queued={queued}
+      data-playing={sounding}
+      data-waiting={waiting}
       aria-label={name}
-      style={
-        {
-          "--chars": name.length,
-          "--dim": dimMs === null ? undefined : `${dimMs}ms`,
-        } as CSSProperties
-      }
+      aria-busy={waiting}
+      style={{ "--chars": name.length } as CSSProperties}
     >
       <button
         type="button"
@@ -94,16 +100,18 @@ export const TrackCard = memo(function TrackCard({
         aria-label={
           failed
             ? `Försök igen med ${name}`
-            : playing
+            : phase === "playing"
               ? `Pausa ${name}`
-              : queued
-                ? `Avbryt start av ${name}`
-                : `Spela ${name}`
+              : phase === "leaving"
+                ? `${name} tonar ut – spela vidare`
+                : waiting
+                  ? `Avbryt start av ${name}`
+                  : `Spela ${name}`
         }
       >
         <span>
           <Glyph
-            name={failed ? "RotateCw" : playing ? "Pause" : "Play"}
+            name={failed ? "RotateCw" : sounding ? "Pause" : "Play"}
             size={failed ? 19 : 20}
             filled={!failed}
           />

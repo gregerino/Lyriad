@@ -272,9 +272,9 @@ body {
   height: var(--knob, 14px);
   /* WebKit aligns the knob's top edge with the track's; this centres it. */
   margin-top: calc((6px - var(--knob, 14px)) / 2);
-  border: 1px solid #e8bf7c;
+  border: 1px solid var(--knob-edge, #e8bf7c);
   border-radius: 50%;
-  background: linear-gradient(160deg, #fff0bf, #efbb71, #b37439);
+  background: var(--knob-face, linear-gradient(160deg, #fff0bf, #efbb71, #b37439));
   box-shadow: 0 1px 0 1.5px #130b06;
   cursor: pointer;
 }
@@ -283,9 +283,9 @@ body {
   box-sizing: border-box;
   width: var(--knob, 14px);
   height: var(--knob, 14px);
-  border: 1px solid #e8bf7c;
+  border: 1px solid var(--knob-edge, #e8bf7c);
   border-radius: 50%;
-  background: linear-gradient(160deg, #fff0bf, #efbb71, #b37439);
+  background: var(--knob-face, linear-gradient(160deg, #fff0bf, #efbb71, #b37439));
   box-shadow: 0 1px 0 1.5px #130b06;
   cursor: pointer;
 }

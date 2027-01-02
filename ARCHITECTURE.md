@@ -283,12 +283,23 @@ varje spår spelas på det sätt dess längd tål:
 - **Mixbyte:** `applyMix(mix, ms)` tonar varje spår från den nivå det har
   just nu. Ett spår som är på i båda mixarna spelar vidare utan omstart,
   och ett nytt byte mitt i toningen utgår från där toningen hann.
+- **Toning, ljud och ljus:** en pågående toning är ett `Fade`-objekt med
+  starttid och längd, och allt räknas ur det och en klocka. Där nivån går
+  genom en `GainNode` (iPad, iPhone) schemaläggs hela rampen på ljudklockan;
+  annars trappas `element.volume` mot `performance.now()`. `fadeGain` är
+  ljudets faktor, `light` (0–1) är kortets: de följs åt, men `light` påverkas
+  aldrig av volymer, så ett spår som går vidare genom ett mixbyte lyser
+  oavbrutet. Toningen börjar när ljudet hörs, inte vid trycket (`starting`).
 
 ### Spelaren
 
 `src/components/player/` är ren presentation; `SceneClient` äger läget.
 Uppspelningstiden skrivs direkt i DOM:en av `TrackTime` och går aldrig via
-React, så varken klockan eller ett volymdrag ritar om spelaren. Höjderna på
+React, så varken klockan eller ett volymdrag ritar om spelaren. Detsamma
+gäller kortens ljus: `useFadeLight` läser motorns `getFadeLight` varje
+bildruta så länge en toning pågår och skriver `--fade` på kortet, som
+`player.css` blandar alla kortets färger efter. Sidhuvudets scenbilder väljs
+på scenens namn i `SceneStage`. Höjderna på
 spelarens band ligger som variabler per mediefråga i `src/app/player.css`.
 I Förbered läggs ändringar i en kö som skickas först vid Spara; Avbryt
 återställer både visning och ljud.

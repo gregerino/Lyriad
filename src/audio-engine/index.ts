@@ -4,6 +4,7 @@ export type {
   OneShotState,
   EngineState,
   FadeCurve,
+  FadeLight,
   GroupState,
   MixTrack,
   RenewUrl,

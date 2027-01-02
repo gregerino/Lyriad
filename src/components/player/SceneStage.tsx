@@ -1,12 +1,30 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 
 /**
- * Illustrations by scene name, until scenes carry pictures of their own. Only
- * the village has one; everywhere else the header is plain warm dark.
+ * Illustrations by scene name, until scenes carry pictures of their own. The
+ * first that fits is used, so a chapter goes before the place it is set in.
  */
-const SCENE_ART: [pattern: RegExp, src: string][] = [[/phandalin/i, "/material/village.jpg"]];
+const SCENE_ART: [pattern: RegExp, src: string][] = [
+  [/^phandalin\b.*\b(chapter|kapitel) 5\b/i, "/material/scener/phandalin-5.svg"],
+  [/^phandalin\b/i, "/material/scener/phandalin.svg"],
+  [/^travel\s*\/\s*exploration\b/i, "/material/scener/travel.svg"],
+  [/^wave echo cave\b/i, "/material/scener/wave-echo-cave.svg"],
+];
+const NEUTRAL_ART = "/material/scener/neutral.svg";
+/** What a narrow header should keep of a picture, where that isn't the usual right-hand side. */
+const FOCUS: Record<string, string> = {
+  // The obelisk, which is what sets it apart from the village in peacetime.
+  "/material/scener/phandalin-5.svg": "20%",
+};
+const ALL_ART = [...SCENE_ART.map(([, src]) => src), NEUTRAL_ART];
 
 /** A scene's own page, which is a desk from edge to edge. */
 export function isSceneDesk(pathname: string): boolean {
@@ -39,39 +57,41 @@ export function SceneStage({ children }: { children: ReactNode }) {
     () => sceneName,
     () => null
   );
-  const current = name === null ? null : (SCENE_ART.find(([p]) => p.test(name))?.[1] ?? null);
+  const wanted =
+    name === null ? null : (SCENE_ART.find(([p]) => p.test(name.trim()))?.[1] ?? NEUTRAL_ART);
 
-  // Pictures already shown stay as layers, so leaving one can fade as well.
-  const [layers, setLayers] = useState<string[]>([]);
-  if (current && !layers.includes(current)) setLayers([...layers, current]);
+  // All of them, fetched ahead: a scene change then has its picture at hand.
+  const [loaded, setLoaded] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    const images = ALL_ART.map((src) => {
+      const image = new Image();
+      image.onload = () => setLoaded((prev) => new Set(prev).add(src));
+      image.src = src;
+      return image;
+    });
+    return () => {
+      for (const image of images) image.onload = null;
+    };
+  }, []);
+
+  // The last picture stands until the wanted one can take over from it. What is
+  // wanted is always the latest scene, however late another one's picture comes.
+  const [shown, setShown] = useState<string | null>(null);
+  if (wanted && wanted !== shown && loaded.has(wanted)) setShown(wanted);
 
   return (
     <div className="ly-stage">
       <div className="ly-backdrop" aria-hidden="true">
-        {layers.map((src) => (
-          <BackdropArt key={src} src={src} shown={src === current} />
+        {ALL_ART.filter((src) => loaded.has(src)).map((src) => (
+          <div
+            key={src}
+            className="ly-backdrop-art"
+            data-shown={src === shown}
+            style={{ backgroundImage: `url(${src})`, "--focus": FOCUS[src] } as CSSProperties}
+          />
         ))}
       </div>
       {children}
     </div>
-  );
-}
-
-function BackdropArt({ src, shown }: { src: string; shown: boolean }) {
-  const [loaded, setLoaded] = useState(false);
-  useEffect(() => {
-    const image = new Image();
-    image.onload = () => setLoaded(true);
-    image.src = src;
-    return () => {
-      image.onload = null;
-    };
-  }, [src]);
-  return (
-    <div
-      className="ly-backdrop-art"
-      data-shown={shown && loaded}
-      style={{ backgroundImage: loaded ? `url(${src})` : undefined }}
-    />
   );
 }

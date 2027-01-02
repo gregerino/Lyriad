@@ -1,7 +1,9 @@
 /*
  * The scene player. Light falls from the upper left: the page is darkest, cards
  * sit one level up and keys one above that, each with a lit top edge, a dark
- * bottom edge and a short shadow. Only what is playing glows.
+ * bottom edge and a short shadow. Only what is playing glows: at rest the desk
+ * is walnut and dull bronze, and gold is kept for playing tracks, the chosen
+ * scene and the transport.
  *
  * Plain classes rather than utilities, because the layout is one fixed-height
  * desk whose bands all change size together — see the variables below.
@@ -11,6 +13,8 @@
   --ly-text: #fff0d6;
   --ly-sand: #e1c7a2;
   --ly-mute: #c5a783;
+  --ly-night: #1b110d;
+  --ly-bronze: #b59169;
   --ly-brass: #ecbf72;
   --ly-active: #ffd986;
   --ly-honey: #ffd78c;
@@ -20,13 +24,13 @@
   --ly-lit-edge: linear-gradient(#ffdb86, #ba752b, #89511b);
   --ly-metal: linear-gradient(170deg, #fff0bb, #f6c371 33%, #e4a449 67%, #d39342);
   --ly-deck: linear-gradient(172deg, #513620, #382415, #28190f);
-  --ly-surface: linear-gradient(164deg, #3f2d20, #302116, #271910);
+  --ly-surface: linear-gradient(164deg, #35251b, #2e2018 45%, #291c15);
+  --ly-rest-edge: linear-gradient(#77543a, #543a27 30%, #38261a);
   --ly-muted: linear-gradient(171deg, #473122, #322216, #28190f);
   --ly-button: linear-gradient(170deg, #58402b, #402a1b, #2d1c12);
   --ly-key: linear-gradient(167deg, #604128, #49301c, #362211);
   --ly-shadow: inset 0 1px 0 #ffedc525, 0 2px 0 #09040186, 0 4px 8px #09040140;
   --ly-press: 75ms;
-  --ly-light: 160ms;
   --ly-scene: 240ms;
 
   /* Widths: gutter and the gap between the two buses. */
@@ -112,8 +116,8 @@
   flex-direction: column;
   color: var(--ly-text);
   background:
-    radial-gradient(ellipse at 50% 20%, #bd6e2b30, transparent 58%),
-    linear-gradient(#25170e, #160d09, #0f0906, #1c100b);
+    radial-gradient(ellipse at 50% 12%, #b3753526, transparent 52%),
+    linear-gradient(#231710, var(--ly-night) 34%, #190f0b);
 }
 
 /* The grain: one still layer over everything, out of reach of the pointer. */
@@ -133,28 +137,30 @@
   z-index: -1;
   height: calc(var(--ly-nav) + var(--ly-tabs) + env(safe-area-inset-top));
   overflow: hidden;
-  background: #24150c;
+  background: linear-gradient(#452819, #21150f);
   border-bottom: 1px solid #895b31cc;
+  pointer-events: none;
 }
 
 .ly-backdrop-art {
   position: absolute;
   inset: 0;
-  background-position: center 42%;
+  /* The ground stays in view; a wide window loses sky, a narrow one the sides. */
+  background-position: var(--focus, 72%) 86%;
   background-size: cover;
   opacity: 0;
   transition: opacity var(--ly-scene) ease-out;
 }
 
 .ly-backdrop-art[data-shown="true"] {
-  opacity: 0.52;
+  opacity: 1;
 }
 
 .ly-backdrop::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(#1b100b7a, #1b100b66 46%, #1b100bf0);
+  background: linear-gradient(#1b110d1f, #1b110d26 46%, #1b110d80);
 }
 
 /* ---- the desk ---- */
@@ -168,6 +174,33 @@
   padding-top: env(safe-area-inset-top);
   font-size: 16px;
   line-height: 1.25;
+}
+
+/* How much gold there is in a part of the desk, 0-1. A track's card has its own,
+   written by useFadeLight; the transport is always lit. */
+.ly-player {
+  --fade: 0;
+}
+
+.ly-transport {
+  --fade: 1;
+}
+
+/* A dark groove and a brass knob, which take on gold with what they control. */
+.ly-player .lyriad-slider {
+  --fill: linear-gradient(
+    170deg,
+    color-mix(in srgb, #d9bb95, #fff0bf calc(var(--fade) * 100%)),
+    color-mix(in srgb, var(--ly-bronze), #efbb71 calc(var(--fade) * 100%)) 45%,
+    color-mix(in srgb, #8a6643, #b37439 calc(var(--fade) * 100%))
+  );
+  --knob-edge: color-mix(in srgb, #cfab7e, #e8bf7c calc(var(--fade) * 100%));
+  --knob-face: linear-gradient(
+    160deg,
+    color-mix(in srgb, #ecd6b5, #fff0bf calc(var(--fade) * 100%)),
+    color-mix(in srgb, #c9a67a, #efbb71 calc(var(--fade) * 100%)),
+    color-mix(in srgb, #8a6643, #b37439 calc(var(--fade) * 100%))
+  );
 }
 
 /* The "fortsätter från" bar sits above the desk and takes its height from it. */
@@ -209,6 +242,19 @@ body:has(.ly-lingering) .ly-player {
   height: 44px;
   border-radius: 8px;
   color: var(--ly-sand);
+}
+
+/* Bare symbols go down like the raised keys do; the area pressed stays put. */
+.ly-player :is(.ly-icon-button, .ly-prepare, .ly-menu-button, .ly-fade-button) > :is(svg, span, b) {
+  transition:
+    translate var(--ly-press) ease-out,
+    rotate 150ms ease-out;
+}
+
+.ly-player
+  :is(.ly-icon-button, .ly-prepare, .ly-menu-button, .ly-fade-button):active:not(:disabled)
+  > :is(svg, span, b) {
+  translate: 0 1px;
 }
 
 .ly-icon-button:disabled {
@@ -253,6 +299,8 @@ body:has(.ly-lingering) .ly-player {
   height: var(--ly-logo);
   margin-right: 8px;
   border-radius: 22%;
+  /* The icon's own dark tile would stand out against the picture. */
+  mix-blend-mode: lighten;
 }
 
 .ly-campaign {
@@ -284,10 +332,6 @@ body:has(.ly-lingering) .ly-player {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.ly-menu-button svg {
-  transition: rotate 150ms ease-out;
 }
 
 .ly-menu-button[aria-expanded="true"] svg {
@@ -471,8 +515,7 @@ body:has(.ly-lingering) .ly-player {
   box-shadow:
     inset 0 1px 0 #fff7dec7,
     0 1px 0 3px #211309,
-    0 1px 0 4px #865832,
-    0 0 20px 4px #ffa32d33;
+    0 1px 0 4px #865832;
   transition: transform var(--ly-press) ease-out;
 }
 
@@ -783,20 +826,19 @@ body:has(.ly-lingering) .ly-player {
 }
 
 .ly-card {
-  --light-time: var(--ly-light);
-  --light-curve: ease-out;
   position: relative;
   height: 100%;
   border: 1px solid transparent;
   border-radius: 10px;
   background:
     var(--ly-surface) padding-box,
-    var(--ly-edge) border-box;
+    var(--ly-rest-edge) border-box;
   box-shadow: var(--ly-shadow);
 }
 
-/* The lit face lies ready underneath and is faded in, which costs the browser
-   one opacity change rather than a repaint of every gradient. */
+/* The lit face lies ready underneath and comes up with --fade, which costs the
+   browser one opacity change rather than a repaint of every gradient. No
+   transition here or below: --fade already follows the sound frame by frame. */
 .ly-card::before {
   content: "";
   position: absolute;
@@ -807,11 +849,9 @@ body:has(.ly-lingering) .ly-player {
     radial-gradient(70px 60px at 36px 50%, #ffa32d4a, transparent) padding-box,
     linear-gradient(154deg, #71431e, #4c2b14, #352112) padding-box,
     var(--ly-lit-edge) border-box;
-  box-shadow:
-    inset 0 1px 0 #ffedc545,
-    0 1px 12px #ffa32d26;
-  opacity: 0;
-  transition: opacity var(--light-time) var(--light-curve);
+  box-shadow: inset 0 1px 0 #ffedc545;
+  opacity: var(--fade);
+  pointer-events: none;
 }
 
 .ly-card::after {
@@ -821,39 +861,13 @@ body:has(.ly-lingering) .ly-player {
   width: 2.5px;
   border-radius: 2px;
   background: var(--ly-metal);
-  opacity: 0;
-  transition: opacity var(--light-time) var(--light-curve);
-}
-
-.ly-card[data-playing="true"]::before,
-.ly-card[data-playing="true"]::after {
-  opacity: 1;
+  box-shadow: 2px 0 7px #f4a83877;
+  opacity: var(--fade);
+  pointer-events: none;
 }
 
 .ly-card > * {
   position: absolute;
-}
-
-/* A track fading out takes its light along. Linear like the engine's
-   ramp, so the light is as far gone as the sound is. */
-.ly-card[data-dimming="true"] {
-  --light-time: var(--dim);
-  --light-curve: linear;
-}
-
-.ly-card[data-dimming="true"]
-  :is(.ly-title, .ly-more, .ly-time, .ly-line, .ly-level, .ly-percent) {
-  transition:
-    color var(--light-time) var(--light-curve),
-    background-color var(--light-time) var(--light-curve);
-}
-
-/* Dark on gold, light on brown: the symbol changes over once the gold has
-   thinned, or it would be the same shade as the button halfway. */
-.ly-card[data-dimming="true"] .ly-play > span {
-  transition:
-    color 300ms linear calc(var(--dim) * 0.65),
-    transform var(--ly-press) ease-out;
 }
 
 .ly-play {
@@ -894,8 +908,7 @@ body:has(.ly-lingering) .ly-player {
   border-radius: inherit;
   background: var(--ly-metal);
   box-shadow: inset 0 1px 0 #ffedc5cc;
-  opacity: 0;
-  transition: opacity var(--light-time) var(--light-curve);
+  opacity: var(--fade);
 }
 
 .ly-play:active:not(:disabled) > span {
@@ -906,22 +919,48 @@ body:has(.ly-lingering) .ly-player {
   opacity: 0.55;
 }
 
-.ly-card[data-queued="true"] .ly-play {
+.ly-card[data-waiting="true"] .ly-play {
   color: var(--ly-brass);
 }
 
-.ly-card[data-playing="true"] .ly-play > span {
-  color: var(--ly-ink);
+/* On its way: a ring that only turns up if the sound takes a moment to come. */
+.ly-card[data-waiting="true"] .ly-play > span::after {
+  content: "";
+  position: absolute;
+  inset: 3px;
+  border: 2px solid #ecbf7240;
+  border-top-color: var(--ly-brass);
+  border-radius: 50%;
+  animation:
+    ly-wait-in 120ms linear 250ms backwards,
+    ly-wait-turn 900ms linear infinite;
 }
 
-.ly-card[data-playing="true"] .ly-play > span::before {
-  opacity: 1;
+@keyframes ly-wait-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes ly-wait-turn {
+  to {
+    rotate: 360deg;
+  }
+}
+
+/* Dark on gold, light on brown — and lighter still while there is some gold in it. */
+.ly-card[data-playing="true"] .ly-play {
+  color: var(--ly-text);
+}
+
+.ly-card[data-bright="true"] .ly-play > span {
+  color: var(--ly-ink);
 }
 
 .ly-title {
   inset: 9.5px 48px auto 68px;
   overflow: hidden;
-  color: var(--ly-text);
+  color: color-mix(in srgb, var(--ly-text), #ffe3a3 calc(var(--fade) * 100%));
   /* Stepped down for a long name before any of it is cut. */
   font-size: clamp(14px, calc((100cqi - 109px) / (var(--chars) * 0.489)), 18px);
   font-weight: 600;
@@ -929,10 +968,6 @@ body:has(.ly-lingering) .ly-player {
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
-}
-
-.ly-card[data-playing="true"] .ly-title {
-  color: #ffe3a3;
 }
 
 /* Name, time and timeline are one target: it opens the track, where it can be
@@ -956,16 +991,12 @@ body:has(.ly-lingering) .ly-player {
   width: 46px;
   padding-top: 15px;
   border-radius: 8px;
-  color: var(--ly-mute);
+  color: color-mix(in srgb, var(--ly-mute), var(--ly-honey) calc(var(--fade) * 100%));
 }
 
 /* Doubles as a handle: dragged from here the card comes along at once. */
 .ly-player .ly-more {
   touch-action: none;
-}
-
-.ly-card[data-playing="true"] .ly-more {
-  color: var(--ly-honey);
 }
 
 .ly-grip {
@@ -976,16 +1007,12 @@ body:has(.ly-lingering) .ly-player {
 .ly-time {
   left: 68px;
   top: calc(50% - 8px);
-  color: var(--ly-mute);
+  color: color-mix(in srgb, #cfb59a, var(--ly-honey) calc(var(--fade) * 100%));
   font-size: 15px;
   font-variant-numeric: tabular-nums;
   line-height: 20px;
   white-space: nowrap;
   pointer-events: none;
-}
-
-.ly-card[data-playing="true"] .ly-time {
-  color: var(--ly-honey);
 }
 
 .ly-time[data-tone="error"] {
@@ -997,18 +1024,14 @@ body:has(.ly-lingering) .ly-player {
   right: 16px;
   top: calc(50% + 1px);
   height: 2px;
-  background: #624328;
+  background: color-mix(in srgb, #5a3e2a, #89613b calc(var(--fade) * 100%));
   pointer-events: none;
-}
-
-.ly-card[data-playing="true"] .ly-line {
-  background: #89613b;
 }
 
 .ly-line > span {
   position: absolute;
   inset: -0.5px 0;
-  background: var(--ly-active);
+  background: color-mix(in srgb, #d6bda1, var(--ly-active) calc(var(--fade) * 100%));
   transform: scaleX(0);
   transform-origin: left;
 }
@@ -1018,7 +1041,7 @@ body:has(.ly-lingering) .ly-player {
   display: flex;
   align-items: center;
   height: 44px;
-  color: var(--ly-mute);
+  color: color-mix(in srgb, var(--ly-mute), var(--ly-honey) calc(var(--fade) * 100%));
 }
 
 .ly-level .lyriad-slider {
@@ -1028,12 +1051,8 @@ body:has(.ly-lingering) .ly-player {
 
 .ly-level .ly-percent {
   width: 41px;
+  color: inherit;
   font-size: 14px;
-}
-
-.ly-card[data-playing="true"] .ly-level,
-.ly-card[data-playing="true"] .ly-percent {
-  color: var(--ly-honey);
 }
 
 .ly-empty {
@@ -1296,7 +1315,7 @@ body:has(.ly-lingering) .ly-player {
   padding: 3px 4px 0;
   border: 1px solid transparent;
   border-radius: 8px;
-  color: var(--ly-brass);
+  color: #d9b98f;
   background:
     var(--ly-key) padding-box,
     var(--ly-edge) border-box;
@@ -1884,6 +1903,10 @@ body:has(.ly-lingering) .ly-player {
   .ly-go:active:not(:disabled) .ly-go-disc,
   .ly-play:active:not(:disabled) > span {
     transform: none;
+  }
+
+  .ly-player :is(button, a):active > * {
+    translate: none !important;
   }
 
   .animate-page-fade {

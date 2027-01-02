@@ -87,6 +87,7 @@ export function useAudioEngine(sceneId: string, sceneName: string | undefined) {
   const seek = useCallback((id: string, positionSeconds: number) => engine.seek(id, positionSeconds), [engine]);
   // Stable identity so components can poll it from an effect without restarting the timer each render.
   const getPosition = useCallback((id: string) => engine.getPosition(id), [engine]);
+  const getFadeLight = useCallback((id: string) => engine.getFadeLight(id), [engine]);
   const setVolume = useCallback(
     (id: string, volume: number, live?: boolean) => engine.setVolume(id, volume, live),
     [engine],
@@ -184,6 +185,7 @@ export function useAudioEngine(sceneId: string, sceneName: string | undefined) {
     stop,
     seek,
     getPosition,
+    getFadeLight,
     setVolume,
     setLoop,
     setMuted,

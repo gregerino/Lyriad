@@ -12,11 +12,16 @@ export type TrackState = {
   muted: boolean;
   /** True from the moment a fadeIn/fadeOut is asked for until its ramp lands. */
   fading: boolean;
+  /** Asked to play, but not a sound out of it yet — still buffering. */
+  starting: boolean;
   /** True while the track is on its way out: still sounding, but already let go of. */
   fadingOut: boolean;
   /** The stream gave out and could not be brought back; the track has to be loaded again. */
   failed: boolean;
 };
+
+/** How far in a track has faded, 0-1, and where that is heading. */
+export type FadeLight = { value: number; target: number };
 
 export type OneShotState = {
   id: string;
@@ -48,6 +53,24 @@ export type EngineState = {
   groups: Record<string, GroupState>;
 };
 
+/** A ramp in flight. Everything about it follows from `startedAt` and the clock. */
+type Fade = {
+  /** Ends of the multiplier on the track's volume — see Track.fadeGain. */
+  gainFrom: number;
+  gainTo: number;
+  /** Ends of the light on its card — see Track.light. */
+  lightFrom: number;
+  lightTo: number;
+  /** On the track's fade clock, in seconds — see fadeClock. */
+  startedAt: number;
+  seconds: number;
+  curve: FadeCurve;
+  /** performance.now() by which it must have landed if the audio clock has stopped. */
+  giveUpAt: number;
+  /** Steps an element's volume, and watches for the end. */
+  timer: ReturnType<typeof setInterval>;
+};
+
 type Track = {
   name: string;
   /**
@@ -68,11 +91,18 @@ type Track = {
   muted: boolean;
   /** Target volume (0-1) — what the slider shows, independent of any fade in flight. */
   volume: number;
-  /** 0-1 multiplier owned by fadeIn/fadeOut; 1 when no fade has run. */
+  /**
+   * Multiplier owned by the fades; 1 when none has run. Passes 1 while a mix
+   * turns a playing track down, since `volume` is then already at its new place.
+   */
   fadeGain: number;
-  fadeTimer: ReturnType<typeof setInterval> | null;
-  /** True while the ramp in fadeTimer is heading for silence. */
-  fadingOut: boolean;
+  /**
+   * How far in the track has faded, 0-1, which is what its card shows. Moves
+   * with fadeGain but leaves every level out of it: a track that carries on
+   * through a mix change stays at 1 while its volume glides.
+   */
+  light: number;
+  fade: Fade | null;
   /**
    * Set while a fade in is holding at silence, waiting for the element to
    * actually start; calling it drops that wait.
@@ -153,7 +183,7 @@ type OneShotSlot = {
 
 type Listener = (state: EngineState) => void;
 
-/** Step size for music fades, driven by a timer rather than AudioParam automation. */
+/** Step size for fades on an element's own volume, which has no automation to schedule. */
 const FADE_STEP_MS = 25;
 
 /**
@@ -267,11 +297,17 @@ function elementVolumeIsFixed(): boolean {
   return fixedElementVolume;
 }
 
-/**
- * Smoothing for a routed element's level. A gain set outright clicks; fades
- * step every FADE_STEP_MS, and this keeps each step from being heard as one.
- */
+/** Smoothing for a routed element's level. A gain set outright clicks. */
 const LEVEL_SMOOTHING_SECONDS = 0.015;
+
+/** As above for a level changed during a fade: how long it takes to join the new ramp. */
+const RAMP_JOIN_SECONDS = 0.03;
+
+/** Straight lines a curved fade is scheduled as on a GainNode. */
+const CURVE_SEGMENTS = 24;
+
+/** How long past its end a fade waits for an audio clock that has stopped. */
+const STOPPED_CLOCK_GRACE_MS = 1000;
 
 /** The longest length seen for each element, for when it stops saying. */
 const longestKnownDuration = new WeakMap<HTMLMediaElement, number>();
@@ -551,27 +587,133 @@ export class AudioEngine {
 
   /** Collapses every fader that applies to a music track into the one level the element plays at. */
   private applyTrackVolume(track: Track): void {
+    this.syncFade(track);
+    if (track.fade && track.levelGain && this.audioContext) {
+      this.scheduleFade(track, track.fade, track.levelGain.gain, this.audioContext.currentTime);
+      return;
+    }
+    if (track.levelGain && this.audioContext) {
+      // Whatever is left of a ramp would otherwise play on under the new level.
+      const { gain } = track.levelGain;
+      const now = this.audioContext.currentTime;
+      const held = this.heldLevel(track, gain);
+      gain.cancelScheduledValues(now);
+      gain.setValueAtTime(held, now);
+    }
     this.setElementLevel(track.element, track.levelGain, this.trackLevel(track));
   }
 
-  private trackLevel(track: Track): number {
+  private trackLevel(track: Track, fadeGain = track.fadeGain): number {
     const groupVolume = this.groups.get(track.groupId)?.volume ?? 1;
     if (track.parkedAt !== null) return 0;
-    return track.muted ? 0 : track.volume * track.fadeGain * groupVolume * this.masterVolume;
+    return track.muted ? 0 : track.volume * fadeGain * groupVolume * this.masterVolume;
   }
 
-  /** Ends whatever fade a track has in flight — a running ramp, or one still waiting to start. */
-  private clearFade(track: Track): void {
-    if (track.fadeTimer !== null) {
-      clearInterval(track.fadeTimer);
-      track.fadeTimer = null;
+  /**
+   * What a track's fades are timed by, in seconds. A routed track's ramp is
+   * scheduled on the audio clock, so that is the clock to read it by; any other
+   * is stepped from here, and the audio clock could stand still under it.
+   */
+  private fadeClock(track: Track): number {
+    return track.levelGain && this.audioContext
+      ? this.audioContext.currentTime
+      : performance.now() / 1000;
+  }
+
+  /** How much of `fade` is done at `time`, 0-1, along its curve. */
+  private fadeProgress(fade: Fade, time: number): number {
+    const progress = Math.min(1, Math.max(0, (time - fade.startedAt) / fade.seconds));
+    // Perceived loudness tracks roughly the square of amplitude, so an
+    // "exponential" fade eases the amplitude rather than moving it linearly.
+    return fade.curve === "exponential" ? progress * progress : progress;
+  }
+
+  /** Brings fadeGain and light up to this moment, so that whoever reads them turns from there. */
+  private syncFade(track: Track): void {
+    const { fade } = track;
+    if (!fade) return;
+    const shaped = this.fadeProgress(fade, this.fadeClock(track));
+    track.fadeGain = fade.gainFrom + (fade.gainTo - fade.gainFrom) * shaped;
+    track.light = fade.lightFrom + (fade.lightTo - fade.lightFrom) * shaped;
+  }
+
+  /**
+   * Where a routed track's level stands, for the next change to go on from.
+   * Coming in from silence it starts at silence: what the node last held may be
+   * the level from before the track was stopped, and would be heard as a blip.
+   */
+  private heldLevel(track: Track, gain: AudioParam): number {
+    return track.fadeGain === 0 ? 0 : gain.value;
+  }
+
+  /**
+   * Hands what is left of a fade to the audio clock, from the level now heard.
+   * Done once per fade, and again when a fader moves during it. Every fader is
+   * folded into this one ramp: on nodes of their own, a mix that changes level
+   * and fade at once would have one of them arrive before the other.
+   */
+  private scheduleFade(track: Track, fade: Fade, gain: AudioParam, now: number): void {
+    const levelAt = (time: number) => {
+      const shaped = this.fadeProgress(fade, time);
+      return this.trackLevel(track, fade.gainFrom + (fade.gainTo - fade.gainFrom) * shaped);
+    };
+    const end = fade.startedAt + fade.seconds;
+    const held = this.heldLevel(track, gain);
+    gain.cancelScheduledValues(now);
+    gain.setValueAtTime(held, now);
+    const join = Math.min(now + RAMP_JOIN_SECONDS, Math.max(end, now + 0.001));
+    gain.linearRampToValueAtTime(levelAt(join), join);
+    const segments = fade.curve === "exponential" ? CURVE_SEGMENTS : 1;
+    for (let i = 1; i <= segments && join < end; i++) {
+      const time = join + ((end - join) * i) / segments;
+      gain.linearRampToValueAtTime(levelAt(time), time);
     }
-    track.fadingOut = false;
+  }
+
+  /** Ends whatever fade a track has in flight, where it stands — a running ramp, or one still waiting to start. */
+  private clearFade(track: Track): void {
+    if (track.fade) {
+      this.syncFade(track);
+      clearInterval(track.fade.timer);
+      track.fade = null;
+    }
     if (track.cancelPendingFade) {
       const cancel = track.cancelPendingFade;
       track.cancelPendingFade = null;
       cancel();
     }
+  }
+
+  /** On its way to silence. */
+  private isFadingOut(track: Track): boolean {
+    return track.fade !== null && track.fade.lightTo === 0;
+  }
+
+  /** Asked to play and not yet heard. */
+  private isStarting(track: Track): boolean {
+    return track.cancelPendingFade !== null && this.isRunning(track);
+  }
+
+  /** Nothing is going to play, so the slot must not be left silenced behind a fade that will never run. */
+  private failStart(track: Track): void {
+    if (!track.cancelPendingFade) return;
+    this.clearFade(track);
+    track.fadeGain = 1;
+    this.applyTrackVolume(track);
+  }
+
+  /**
+   * How lit a track's card should be right now. Like getPosition, read at
+   * whatever rate the UI draws rather than announced. Off one clock with the
+   * sound, so a page back from the background is right at once.
+   */
+  getFadeLight(id: string): FadeLight {
+    const track = this.tracks.get(id);
+    if (!track || !this.isRunning(track) || this.isStarting(track) || track.element.error) {
+      return { value: 0, target: 0 };
+    }
+    this.syncFade(track);
+    return { value: track.light, target: track.fade?.lightTo ?? track.light };
   }
 
   private notify(): void {
@@ -589,6 +731,7 @@ export class AudioEngine {
       for (const track of this.tracks.values()) {
         this.clearFade(track);
         track.fadeGain = 1;
+        track.light = 1;
         this.applyTrackVolume(track);
       }
     }
@@ -609,8 +752,9 @@ export class AudioEngine {
         loop: track.element.loop,
         volume: track.volume,
         muted: track.muted,
-        fading: track.fadeTimer !== null || track.cancelPendingFade !== null,
-        fadingOut: track.fadingOut,
+        fading: track.fade !== null || track.cancelPendingFade !== null,
+        starting: this.isStarting(track),
+        fadingOut: this.isFadingOut(track),
         failed: track.element.error !== null,
       };
     }
@@ -769,8 +913,8 @@ export class AudioEngine {
       muted: false,
       volume: Math.min(1, Math.max(0, initialVolume)),
       fadeGain: 1,
-      fadeTimer: null,
-      fadingOut: false,
+      light: 0,
+      fade: null,
       cancelPendingFade: null,
       objectUrl,
       sourceKey,
@@ -863,7 +1007,11 @@ export class AudioEngine {
     const onLoaded = () => {
       element.removeEventListener("loadedmetadata", onLoaded);
       element.currentTime = position;
-      if (resume) void element.play().catch(() => this.notify());
+      if (!resume) return;
+      void element.play().catch(() => {
+        this.failStart(track);
+        this.notify();
+      });
     };
     element.addEventListener("loadedmetadata", onLoaded);
     element.src = url;
@@ -1127,7 +1275,8 @@ export class AudioEngine {
    * when play() is called: a track the browser still has to buffer — ten slots
    * of streamed music compete for connections, so "preload" is no guarantee —
    * can take a second or more to come in. Both the `playing` event and play()'s
-   * own promise mark that moment; whichever lands first wins.
+   * own promise mark that moment; whichever lands first wins. Without it the
+   * element is only set going again, fade and light as they were.
    */
   private startElement(track: Track, onStarted?: () => void): void {
     this.wakeGraph();
@@ -1161,15 +1310,13 @@ export class AudioEngine {
     };
     element.addEventListener("playing", started);
 
-    void element.play().then(started, () => {
+    void element.play().then(started, (err: unknown) => {
       if (settled) return;
-      settled = true;
-      element.removeEventListener("playing", started);
-      track.cancelPendingFade = null;
-      // Nothing is going to play, so the slot must not be left silenced behind
-      // a fade that will never run.
-      track.fadeGain = 1;
-      this.applyTrackVolume(track);
+      // A fresh URL went in under it (see refreshIfStale), or is about to (see
+      // recover). The element starts again by itself on that one, and "playing"
+      // says when.
+      if (element.error || (err instanceof DOMException && err.name === "AbortError")) return;
+      this.failStart(track);
       this.notify();
     });
     void this.refreshIfStale(track);
@@ -1177,48 +1324,53 @@ export class AudioEngine {
 
   /**
    * Ramps a track's fade multiplier to `target` over `durationMs`, then runs
-   * `onDone`. Stepped from a timer rather than scheduled on an AudioParam,
-   * because the element's `volume` is a plain property with no automation of
-   * its own. FADE_STEP_MS is well below the threshold where a level change
-   * becomes audible as a step.
+   * `onDone`. A routed track's ramp is scheduled on the audio clock in one go.
+   * Any other is stepped from a timer, because an element's `volume` is a plain
+   * property with no automation of its own; FADE_STEP_MS is well below the
+   * threshold where a level change becomes audible as a step. Either way the
+   * timer is what sees the ramp land.
    */
   private rampFade(
     track: Track,
-    target: number,
+    target: 0 | 1,
     durationMs: number,
     curve: FadeCurve,
     onDone?: () => void,
   ): void {
     this.clearFade(track);
-    const from = track.fadeGain;
-    const duration = Math.max(0, durationMs);
-
-    if (duration === 0) {
+    const land = () => {
+      this.clearFade(track);
       track.fadeGain = target;
+      track.light = target;
       this.applyTrackVolume(track);
       onDone?.();
       this.notify();
+    };
+    if (!(durationMs > 0)) {
+      land();
       return;
     }
 
-    track.fadingOut = target === 0;
-    const startedAt = Date.now();
-    track.fadeTimer = setInterval(() => {
-      const progress = Math.min(1, (Date.now() - startedAt) / duration);
-      // Perceived loudness tracks roughly the square of amplitude, so an
-      // "exponential" fade eases the amplitude rather than moving it linearly.
-      const shaped = curve === "exponential" ? progress * progress : progress;
-      track.fadeGain = from + (target - from) * shaped;
-      this.applyTrackVolume(track);
-
-      if (progress >= 1) {
-        this.clearFade(track);
-        track.fadeGain = target;
-        this.applyTrackVolume(track);
-        onDone?.();
-        this.notify();
-      }
-    }, FADE_STEP_MS);
+    const fade: Fade = {
+      gainFrom: track.fadeGain,
+      gainTo: target,
+      lightFrom: track.light,
+      lightTo: target,
+      startedAt: this.fadeClock(track),
+      seconds: durationMs / 1000,
+      curve,
+      giveUpAt: performance.now() + durationMs + STOPPED_CLOCK_GRACE_MS,
+      timer: setInterval(() => {
+        const clockStopped =
+          track.levelGain !== null &&
+          this.audioContext?.state !== "running" &&
+          performance.now() >= fade.giveUpAt;
+        if (clockStopped || this.fadeClock(track) >= fade.startedAt + fade.seconds) land();
+        else if (!track.levelGain) this.applyTrackVolume(track);
+      }, FADE_STEP_MS),
+    };
+    track.fade = fade;
+    this.applyTrackVolume(track);
     this.notify();
   }
 
@@ -1305,15 +1457,23 @@ export class AudioEngine {
     const track = this.getTrack(id);
     if (this.isRunning(track)) {
       // Still sounding, but on its way out: asked for again, it stays.
-      if (track.fadingOut) this.fadeIn(id, 0);
+      if (this.isFadingOut(track)) this.fadeIn(id, 0);
       return;
     }
     this.clearFade(track);
-    // An instant start always begins at full level, undoing any fade left behind.
-    track.fadeGain = 1;
-    this.applyTrackVolume(track);
-    this.startElement(track);
+    this.startAtFullLevel(track);
     this.notify();
+  }
+
+  /** An instant start, undoing any fade left behind. Lit once it is heard, like any other. */
+  private startAtFullLevel(track: Track): void {
+    track.fadeGain = 1;
+    track.light = 0;
+    this.applyTrackVolume(track);
+    this.startElement(track, () => {
+      track.light = 1;
+      this.notify();
+    });
   }
 
   pause(id: string): void {
@@ -1381,13 +1541,15 @@ export class AudioEngine {
     const target = options.targetVolume ?? track.volume;
     const curve = options.curve ?? "linear";
 
+    const silent = !this.isRunning(track) || this.isStarting(track);
+    this.clearFade(track);
     // From the level being heard, whatever mix of volume and fade it came from.
     const level = track.volume * track.fadeGain;
-    this.clearFade(track);
 
-    if (!this.isRunning(track)) {
+    if (silent) {
       track.volume = target;
       track.fadeGain = 0;
+      track.light = 0;
       this.applyTrackVolume(track);
       // Held at silence until playback really begins. Ramping from here instead
       // would spend the buffering wait fading up nothing, and the track would
@@ -1416,10 +1578,13 @@ export class AudioEngine {
     curve: FadeCurve,
     onDone?: () => void,
   ): void {
-    track.volume = Math.max(MIN_RAMP_TARGET, volume);
-    track.fadeGain = level / track.volume;
+    this.clearFade(track);
+    const rampVolume = Math.max(MIN_RAMP_TARGET, volume);
+    track.volume = rampVolume;
+    track.fadeGain = level / rampVolume;
     this.rampFade(track, gain, durationMs, curve, () => {
-      track.volume = volume;
+      // Unless the fader was moved meanwhile, which then is the level to keep.
+      if (track.volume === rampVolume) track.volume = volume;
       this.applyTrackVolume(track);
       onDone?.();
     });
@@ -1442,6 +1607,7 @@ export class AudioEngine {
     const entries = mix.tracks.flatMap((entry) => {
       const track = this.tracks.get(entry.id);
       if (!track) return [];
+      this.syncFade(track);
       const bus = this.groups.get(track.groupId)?.volume ?? 1;
       return [{ entry, track, heard: track.volume * track.fadeGain * bus }];
     });
@@ -1454,13 +1620,13 @@ export class AudioEngine {
       const volume = Math.min(1, Math.max(0, entry.volume));
       const running = this.isRunning(track);
       // Asked to play but not sounding yet; it has no level to ramp from.
-      const starting = track.cancelPendingFade !== null;
-      const active = entry.active ?? (running && !track.fadingOut);
+      const starting = this.isStarting(track);
+      const active = entry.active ?? (running && !this.isFadingOut(track));
       const bus = this.groups.get(track.groupId)?.volume ?? 1;
       const level = heard / Math.max(MIN_RAMP_TARGET, bus);
 
       if (active && running && !starting) {
-        if (track.fadeTimer === null && Math.abs(level - volume) < 0.001) {
+        if (track.fade === null && Math.abs(level - volume) < 0.001) {
           track.volume = volume;
           this.applyTrackVolume(track);
         } else {
@@ -1469,14 +1635,15 @@ export class AudioEngine {
       } else if (active) {
         this.clearFade(track);
         track.volume = volume;
-        track.fadeGain = durationMs > 0 ? 0 : 1;
-        this.applyTrackVolume(track);
-        this.startElement(
-          track,
-          durationMs > 0 ? () => this.rampFade(track, 1, durationMs, "linear") : undefined,
-        );
+        if (durationMs > 0) {
+          track.fadeGain = 0;
+          track.light = 0;
+          this.applyTrackVolume(track);
+          this.startElement(track, () => this.rampFade(track, 1, durationMs, "linear"));
+        } else this.startAtFullLevel(track);
       } else if (running) {
-        this.glideTo(track, level, volume, 0, durationMs, "linear", () => {
+        // One that hasn't come in yet has nothing to fade out.
+        this.glideTo(track, level, volume, 0, starting ? 0 : durationMs, "linear", () => {
           const id = this.idOf(track);
           if (id !== null) this.pause(id);
         });
@@ -1507,7 +1674,8 @@ export class AudioEngine {
     const curve = options.curve ?? "linear";
     const settle = options.then ?? "stop";
 
-    this.rampFade(track, 0, durationMs, curve, () => {
+    // One that hasn't come in yet has nothing to fade out.
+    this.rampFade(track, 0, this.isStarting(track) ? 0 : durationMs, curve, () => {
       // Asked for again: the track may have moved slots while it faded.
       const currentId = this.idOf(track);
       if (currentId === null) return;
@@ -1542,10 +1710,13 @@ export class AudioEngine {
    */
   setVolume(id: string, volume: number, live = false): void {
     const track = this.getTrack(id);
-    this.clearFade(track);
     track.volume = Math.min(1, Math.max(0, volume));
-    // Dragging the fader mid-fade is a deliberate override of that fade.
-    track.fadeGain = 1;
+    // A fade goes on under the new level. One that was also bridging an older
+    // level lets go of it, and is from here on as loud as it is lit.
+    if (track.fade) {
+      track.fade.gainFrom = track.fade.lightFrom;
+      track.fade.gainTo = track.fade.lightTo;
+    } else if (!track.cancelPendingFade) track.fadeGain = 1;
     this.applyTrackVolume(track);
     if (!live) this.notify();
   }

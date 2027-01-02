@@ -7,6 +7,7 @@ import {
   fadeOutLingeringScene,
   ONESHOT_GROUP_ID,
   type RenewUrl,
+  type TrackState,
   useAudioEngine,
 } from "@/audio-engine";
 import { DropMenu } from "@/components/player/DropMenu";
@@ -35,7 +36,12 @@ import {
   type MixChoice,
 } from "@/components/player/sheets";
 import { ToolsSheet } from "@/components/player/ToolsSheet";
-import { EmptyTrack, TrackCard, type TrackStatus } from "@/components/player/TrackCard";
+import {
+  EmptyTrack,
+  TrackCard,
+  type TrackPhase,
+  type TrackStatus,
+} from "@/components/player/TrackCard";
 import { Transport } from "@/components/player/Transport";
 import { usePlayerNav } from "@/components/player/usePlayerNav";
 import { useStableActions } from "@/components/player/useStableActions";
@@ -74,6 +80,12 @@ const FADE_DURATIONS_MS = [3000, 5000];
 /** What "Återställ ljud" puts the desk back to. Slots match the column default. */
 const DEFAULT_BUS_VOLUME = 1;
 const DEFAULT_SLOT_VOLUME = 0.8;
+
+function trackPhase(track: TrackState | undefined): TrackPhase {
+  if (!track?.isPlaying || track.failed) return "idle";
+  if (track.starting) return "starting";
+  return track.fadingOut ? "leaving" : "playing";
+}
 
 /** Which one-shot set this scene was left on, per browser. */
 const ACTIVE_SET_KEY = (sceneId: string) => `lyriad:oneshot-set:${sceneId}`;
@@ -301,6 +313,7 @@ export function SceneClient({ sceneId }: SceneClientProps) {
     stop,
     seek,
     getPosition,
+    getFadeLight,
     crossfade,
     applyMix,
     stopAll,
@@ -2374,14 +2387,14 @@ export function SceneClient({ sceneId }: SceneClientProps) {
                       fileId={audioFileId}
                       name={trackName(slot)}
                       status={status}
-                      playing={isSounding(slotIndex)}
-                      dimMs={track?.isPlaying && track.fadingOut ? fadeDurationMs : null}
+                      phase={trackPhase(track)}
                       queued={queuedSlots.includes(slotIndex)}
                       muted={track?.muted ?? false}
                       duration={track?.duration ?? 0}
                       volume={track?.volume ?? slot.volume}
                       movable={preparing}
                       getPosition={getPosition}
+                      getFadeLight={getFadeLight}
                       actions={trackActions}
                     />
                   ) : (
